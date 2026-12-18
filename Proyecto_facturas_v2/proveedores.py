@@ -69,6 +69,32 @@ def cargar_sectores(forzar_reload=False):
         _cache_sectores = {}
         return _cache_sectores
 
+_MIN_PARCIAL = 6   # largo mínimo (sin espacios ni forma societaria) para aceptar una coincidencia parcial
+
+
+def _buscar_por_razon(razon, base_proveedores):
+    """
+    CUIT del proveedor cuyo nombre coincide con la razón social leída:
+    1) mismo nombre normalizado (sin signos ni forma societaria: 'ECOSAN S. A.' = 'Ecosan SA');
+    2) si no, una sola coincidencia parcial de al menos _MIN_PARCIAL letras. Si hay varias, ninguna.
+    """
+    from reporter import clave_razon  # import tardío: reporter es pesado
+    buscada = clave_razon(razon)
+    if len(buscada) < 3:
+        return None
+    parciales = []
+    for cuit_key, datos in base_proveedores.items():
+        nombre = clave_razon(datos['nombre'])
+        if not nombre:
+            continue
+        if nombre == buscada:
+            return cuit_key
+        corto, largo = sorted((nombre, buscada), key=len)
+        if len(corto) >= _MIN_PARCIAL and corto in largo:
+            parciales.append(cuit_key)
+    return parciales[0] if len(parciales) == 1 else None
+
+
 def buscar_proveedor(cuit_pdf, razon_social_pdf, base_proveedores):
     cuit_limpio = "".join(filter(str.isdigit, str(cuit_pdf)))
     
@@ -80,18 +106,18 @@ def buscar_proveedor(cuit_pdf, razon_social_pdf, base_proveedores):
         sector = sectores_dict.get(cuit_limpio, "")
         return datos['nombre'], sector, datos['es_lista_negra']
         
-    # 2. Búsqueda por Razón Social
+    # 2. Búsqueda por Razón Social (BUG-14: antes bastaba con que una contuviera a la otra,
+    #    y "SA" o "X" se asignaban al primer proveedor que tuviera esas letras)
     razon_limpia = str(razon_social_pdf).strip().upper()
-    if razon_limpia:
-        for cuit_key, datos in base_proveedores.items():
-            nombre_oficial = datos['nombre']
-            if nombre_oficial in razon_limpia or razon_limpia in nombre_oficial:
-                sectores_dict = cargar_sectores()
-                sector = sectores_dict.get(cuit_key, "")
-                return nombre_oficial, sector, datos['es_lista_negra']
+    cuit_key = _buscar_por_razon(razon_limpia, base_proveedores) if razon_limpia else None
+    if cuit_key:
+        datos = base_proveedores[cuit_key]
+        sector = cargar_sectores().get(cuit_key, "")
+        return datos['nombre'], sector, datos['es_lista_negra']
                 
     # 3. Emergencia / Proveedor Nuevo
-    if razon_limpia and razon_limpia not in ["PROVEEDOR_DESCONOCIDO", "DESCONOCIDO", "NO FACTURA", "NAN"]:
+    from reporter import clave_razon
+    if len(clave_razon(razon_limpia)) >= 3 and razon_limpia not in ["PROVEEDOR_DESCONOCIDO", "DESCONOCIDO", "NO FACTURA", "NAN"]:
         if "TELCOM VENTURES" not in razon_limpia and "EUROSAT" not in razon_limpia:
             return razon_limpia, "", False
 

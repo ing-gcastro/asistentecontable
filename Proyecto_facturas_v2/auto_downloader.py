@@ -39,6 +39,10 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 
 DIAS_ATRAS_FALLBACK = 30  # Valor por defecto si no hay tracking
+# BUG-16: se vuelve a mirar esta cantidad de días antes del último mail procesado, para que un
+# mail que falló no quede para siempre antes de la fecha de corte. Los ya procesados se saltean
+# solos (emails_procesados.json), así que repasar unos días no descarga nada dos veces.
+DIAS_REPASO = 7
 
 
 def obtener_fecha_desde_tracking():
@@ -74,8 +78,10 @@ def obtener_fecha_desde_tracking():
             return None
 
         ultima_fecha = max(fechas)
-        resultado = ultima_fecha.strftime("%d/%m/%Y")
-        log.info(f"Fecha extraida del tracking: {resultado} ({len(procesados)} emails registrados)")
+        desde = ultima_fecha - timedelta(days=DIAS_REPASO)
+        resultado = desde.strftime("%d/%m/%Y")
+        log.info(f"Ultimo mail procesado: {ultima_fecha:%d/%m/%Y} ({len(procesados)} emails registrados). "
+                 f"Se busca desde {resultado} ({DIAS_REPASO} dias de repaso para reintentar errores)")
         return resultado
 
     except json.JSONDecodeError:

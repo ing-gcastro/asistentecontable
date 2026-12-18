@@ -97,14 +97,26 @@ def registrar_consumo_oc(nro_oc, nombre_factura):
     return False
 
 def buscar_pdf_oc(nro_oc):
+    """
+    Devuelve el PDF de la OC cuyo nombre contiene el número COMPLETO ("21029.pdf",
+    "21029 ERICNET.pdf", "OC 21029.pdf"). BUG-08: antes bastaba con que el número
+    apareciera dentro de otro ("210" encontraba "21029 ERICNET.pdf").
+    Si hay varios candidatos y ninguno se llama exactamente así, no adjunta nada y avisa.
+    """
+    import re
     carpeta_oc = CARPETA_OC
-    if not os.path.exists(carpeta_oc):
+    nro = str(nro_oc or "").strip()
+    if nro.endswith(".0"):
+        nro = nro[:-2]
+    if not nro.isdigit() or not os.path.exists(carpeta_oc):
         return None
-        
-    archivos = os.listdir(carpeta_oc)
-    for f in archivos:
-        if f.lower().endswith('.pdf'):
-            # Buscar coincidencia exacta (12345.pdf) o contenida (12345 proveedor.pdf)
-            if str(nro_oc) in f:
-                return os.path.join(carpeta_oc, f)
+    nro = str(int(nro))
+    patron = re.compile(r"(?<!\d)0*" + nro + r"(?!\d)")
+    candidatos = [f for f in os.listdir(carpeta_oc) if f.lower().endswith(".pdf") and patron.search(f)]
+    if not candidatos:
+        return None
+    exactos = [f for f in candidatos if os.path.splitext(f)[0].strip().lstrip("0") == nro]
+    if len(exactos) == 1 or len(candidatos) == 1:
+        return os.path.join(carpeta_oc, (exactos or candidatos)[0])
+    print(f"  ⚠️ Hay {len(candidatos)} PDF para la OC {nro} ({', '.join(sorted(candidatos)[:3])}…): no se adjunta ninguno, revisalo a mano.")
     return None

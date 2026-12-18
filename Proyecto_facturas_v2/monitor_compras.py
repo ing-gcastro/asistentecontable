@@ -55,7 +55,8 @@ def regenerar():
     inicio = time.time()
     print(f"\n[{datetime.now():%d/%m/%Y %H:%M:%S}] 🔄 Regenerando reportes...")
     try:
-        reporter.generar_todos_los_reportes()
+        # BUG-20: el reporte de OC no depende de \Compras; se regenera con ejecutar_reportes.bat / menú 4
+        reporter.generar_todos_los_reportes(incluir_oc=False)
         print(f"✅ Reportes al día ({time.time() - inicio:.0f} s).")
     except Exception as e:
         print(f"⚠️ Error regenerando reportes: {e}")

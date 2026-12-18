@@ -8,6 +8,9 @@ pymupdf>=1.24.0          # fitz: texto, render de páginas, fusión de PDFs
 # QR AFIP (MEJ-01) — sin DLLs externas, wheels para Windows
 zxing-cpp>=2.2.0
 
+# Conciliación VISA (conciliacion_visa.py): lectura de resúmenes bancarios en PDF
+pdfplumber>=0.11.0
+
 # Datos
 pandas>=2.2.0            # Excel de proveedores / OCs, reportes
 openpyxl>=3.1.0          # motor .xlsx

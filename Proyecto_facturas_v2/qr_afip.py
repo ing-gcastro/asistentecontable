@@ -137,6 +137,12 @@ def interpretar_qr(data):
     except ValueError:
         pass
 
+    def _a_float(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
     importe = data.get("importe", "")
     try:
         importe = float(importe)
@@ -154,6 +160,7 @@ def interpretar_qr(data):
         "fecha_emision": fecha,
         "importe_total": importe,
         "moneda": str(data.get("moneda", "")),
+        "cotizacion": _a_float(data.get("ctz")),
         "cae": str(data.get("codAut", "")),
         "cuit_receptor": "".join(ch for ch in str(data.get("nroDocRec", "")) if ch.isdigit()),
     }

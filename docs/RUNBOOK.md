@@ -4,7 +4,11 @@
 
 1. **Descargar facturas de Outlook** (opción 1). También corre solo como tarea programada (`Proyecto_facturas_v2\run_downloader.bat`).
 2. **Paso 1** (opción 2): genera `Validacion_Lote.xlsx` en la Carpeta A.
-3. Abrir el Excel, revisar **Acción** (APROBAR / RECHAZAR / REVISION), **Sector**, **OC**, guardar y **cerrar**.
+3. Abrir el Excel (hoja **Revisar**): mirar primero las filas amarillas (REVISION) y rojas (RECHAZAR) y la columna **Alerta**;
+   corregir **Acción**, **Sector**, **OC** o **Destino** (SECTOR / DIRECTA / VISA) si hace falta, guardar y **cerrar**.
+   Las verdes en general no hace falta abrirlas. Si una factura lleva PDF extra (remito, anexo), dejarlos antes del Paso 2 en
+   `entrada de facturas\ADJUNTOS\<nombre del PDF de la factura sin .pdf>\`. Los datos fiscales están en la hoja oculta **Datos**
+   (clic derecho en la pestaña > Mostrar); ahí también está `Nombre_Manual` para forzar otro nombre.
 4. **Paso 2** (opción 3): archiva, actualiza los reportes y genera el aviso a los sectores.
 5. Reportes: `\\10.10.10.210\AyF_Trabajoadistancia\Compras\Reporte_Maestro.html` y `Reporte_Detallado.html`.
 

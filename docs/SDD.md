@@ -130,21 +130,34 @@ Prioridad de fuentes: **QR AFIP > texto digital > OCR** (RapidOCR, luego Tessera
 
 El nombre final del proveedor sale del **maestro de proveedores por CUIT**; la razón social del PDF es fallback.
 
-### 4.4 Paso 1 — Excel de validación
-Columnas editables: `Sector`, `OC_Detectada`, `Adjuntos_Extra`, `Tarjeta`, `Autorizar_Directo`,
-`Nombre_Propuesto`, `Acción` (APROBAR / RECHAZAR / REVISION). Informativas: `Fecha_Emision`, `Total`,
-`CUIT`, `Neto`, `IVA_*`, `Otros_Impuestos`, `Items_Detectados`, `QR_AFIP`, `Motivo`.
+### 4.4 Paso 1 — Excel de validación (MEJ-06, [ADR-0020](adr/0020-excel-de-validacion-en-dos-hojas.md))
+Dos hojas, unidas por `Archivo_Original`:
+- **Revisar** (la que se abre): `Ver_PDF`, `Acción` (APROBAR / RECHAZAR / REVISION), `Alerta`, `Proveedor`,
+  `Comprobante` (tipo + número), `Total`, `Sector` (lista), `OC`, `Destino` (SECTOR / DIRECTA / VISA),
+  `Archivo_Original`. Ordenada REVISION → RECHAZAR → APROBAR, con color por acción. Lo editado acá manda.
+  `Alerta` junta el estado del historial, los motivos (duplicado, tarjeta, CUIT) y los adjuntos encontrados.
+- **Datos** (oculta): `Empresa`, `Tipo`, `Nro_Comprobante`, `Fecha_Emision`, `Subtotal`, `CUIT`, `Punto_Venta`,
+  `Letra`, `Neto`, `IVA_*`, `Otros_Impuestos`, `Items_Detectados`, `QR_AFIP`, `Estado_Historial`, `Motivo`,
+  `Mail_Remitente`, `Enviar_Confirmacion`, `Nombre_Previsto`, `Nombre_Manual`, `Adjuntos_Extra`.
 
-Nombre propuesto: `[(VISA CORPO)] [(EUROSAT)] (MES) PROVEEDOR TIPO NUMERO SECTOR [-OC n]`, con **MES de la
-fecha de emisión** (BUG-01; fallback: mes actual).
+`Destino` reemplaza a `Tarjeta` + `Autorizar_Directo`: SECTOR = va a autorizar, DIRECTA = `\AUTORIZADA`,
+VISA = tarjeta (ADR-0014). `Enviar_Confirmacion` se propone en SI para los proveedores de
+`config.PROVEEDORES_CONFIRMAR_RECEPCION` con mail conocido. Los PDF extra se dejan en
+`CARPETA_A\ADJUNTOS\<nombre del PDF sin .pdf>\` (config `CARPETA_ADJUNTOS`).
+
+Nombre: `[$monto] [(VISA CORPO)] [(EUROSAT)] (MES) PROVEEDOR TIPO NUMERO SECTOR [-OC n]`, con **MES de la
+fecha de emisión** (BUG-01; fallback: mes actual). Lo arma el Paso 2 con lo que quedó en el Excel
+(`procesador_core.nombre_base_factura()`); `Nombre_Manual` lo reemplaza. El Paso 2 sigue aceptando el
+Excel de una sola hoja del formato anterior.
 
 Duplicados: contra el historial (`Reporte_Maestro.html`, por razón social + número) y dentro del lote
 (por CUIT o razón social + número) → `Acción = RECHAZAR` con marca `[DUPLICADA …]`.
 
 ### 4.5 Paso 2 — Aplicación
-- APROBAR: fusiona OC y adjuntos extra si corresponde, ajusta prefijos (VISA CORPO / EUROSAT) y el sector en
+- APROBAR: fusiona OC, adjuntos extra y los PDF de `ADJUNTOS\<factura>` (que después pasan a
+  `ADJUNTOS\_procesados`) si corresponde, ajusta prefijos (VISA CORPO / EUROSAT) y el sector en
   el nombre si se editó, copia a `\Compras` y mueve a `AUTORIZACION DE FACTURAS\<sector>` (o `\AUTORIZADA`
-  si `Autorizar_Directo = SI`). Si el archivo no se puede archivar, queda en la Carpeta A para reintentar.
+  si `Destino = DIRECTA`). Si el archivo no se puede archivar, queda en la Carpeta A para reintentar.
 - Registra los datos de cada factura en `registro_facturas.json` (fecha de emisión, importes, ítems).
 - Actualiza `Reporte_Maestro.html` (rápido, sin escanear la red), `Reporte_Maestro.xlsx`, los reportes por
   sector y el detallado. La etapa contable se recalcula en la regeneración completa.

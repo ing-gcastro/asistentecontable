@@ -15,6 +15,9 @@ Proyecto_facturas_v2/remitentes_descargas.json
 Proyecto_facturas_v2/registro_facturas.json
 Proyecto_facturas_v2/lote_datos.json
 Proyecto_facturas_v2/cache_datos_pdf.json
+Proyecto_facturas_v2/cache_pagadas.json
+Proyecto_facturas_v2/mails_proveedores.json
+tesoreria_pagos/cache_legajos.json
 *.json.tmp
 *.html.tmp
 

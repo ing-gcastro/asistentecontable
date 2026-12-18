@@ -1,0 +1,1790 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c7e3c26..876493d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,24 @@
+ 
+ ## [Unreleased]
+ 
++### Corregido
++- **BUG-06** El año 2026 estaba fijo: desde el 01/01/2027 las facturas VISA se iban a archivar en la carpeta de 2026 y las facturas pagadas en `Facturas a pagar\2027` no se indexaban (etapa contable y duplicados). Ahora la carpeta VISA sale del año de la fecha de emisión (`config.CARPETA_FACTURAS_VISA` lleva `{anio}`, `procesador_core.carpeta_facturas_visa()`), y `CARPETAS_ETAPAS` y `tesoreria_pagos/indexar_legajos_pago.py` recorren todos los años desde 2026 hasta el actual. Tests `test_bug06_*`.
++- **BUG-07** Prefijo VISA duplicado en el nombre (`$monto (VISA CORPO) $monto (VISA CORPO) …`) cuando el nombre venía del Paso 1, y `Tarjeta = NO` no quitaba la marca. Los prefijos se separan y se rearman en un orden único (`2_procesar_lote.separar_prefijos()`). Test `test_bug07_*`.
++- **BUG-08** La OC se detectaba dentro de otras palabras ("Doc: 20123456" -> OC 201234, "Proc 2024" -> OC 2024) y el PDF de la OC se buscaba por "contiene" (OC 210 adjuntaba "21029 ERICNET.pdf"): se fusionaba una OC equivocada en la factura. Ahora `rx_oc` exige OC / O.C. / Orden de Compra como palabra, y `oc_manager.buscar_pdf_oc()` busca el número completo; si hay varios PDF posibles no adjunta ninguno y avisa. Test `test_bug08_*`.
++- **BUG-09** Si el Reporte Maestro existía pero no se podía leer (abierto, a medio escribir, sin `lxml`), se reescribía sin el histórico. Ahora no se toca y se avisa; además cada escritura deja `<reporte>.html.bak` con la versión anterior. Test `test_bug09_*`.
++- **BUG-10** Falsos duplicados: la clave era razón social + número y la razón social se comparaba con "contiene" (una NC chocaba con la FC del mismo número; "IBM" con "IBM ARGENTINA SA"; 0002-00000150 con 0005-00000150). Ahora se usa CUIT + tipo + letra + punto de venta + número y la huella SHA-256 del PDF; los casos dudosos van a REVISION con el origen en *Motivo* en vez de RECHAZAR. Nuevas columnas `Punto_Venta` y `Letra` en el Excel del Paso 1; el Reporte Maestro ya no junta FC y NC con el mismo número. ADR-0018. Tests `test_bug10_*`.
++- **BUG-11** Si fallaba el archivado en el Paso 2 quedaba la copia en \Compras y el original en la Carpeta A (al reintentar aparecía un "(1)" duplicado). Ahora se deshace lo copiado. Test `test_bug11_*`.
++- **BUG-12** El Paso 2 no registraba el consumo de las OC (solo lo hacía el modo interactivo): una OC de tipo Bien podía vincularse a varias facturas. Test `test_bug12_*`.
++- **BUG-13** Una factura que mencionaba "VISA" o "tarjeta" en cualquier parte del PDF salía con `Tarjeta = SI` y `Autorizar_Directo = SI` y salteaba la autorización del sector. Ahora solo con señal fuerte (nombre del archivo, o proveedor pagado con tarjeta en al menos el 80 % de sus facturas); las pistas débiles quedan resaltadas en el Excel para revisar. ADR-0014 actualizado. Test `test_bug13_*`.
++- **BUG-14** El proveedor se buscaba por razón social con "contiene" y ganaba el primero ("SA" o "X" se asignaban a TELMEX ARGENTINA SA, con su sector y su marca de lista negra; "ARGENTINA SA" a VISMA). Ahora: mismo nombre normalizado, o una única coincidencia parcial de 6+ letras. Test `test_bug14_*`.
++- **BUG-15** Cualquier número de 14 dígitos que empezara con 6, 7 u 8 contaba como CAE. Ahora solo si el documento menciona el CAE o dice "Comprobante Autorizado". Test `test_bug15_*`.
++- **BUG-16** Un mail que fallaba al descargarse podía no reintentarse nunca (la búsqueda arrancaba en el último mail procesado). Ahora repasa 7 días antes (`auto_downloader.DIAS_REPASO`). Test `test_bug16_*`.
++- **BUG-17** Procesos simultáneos sin bloqueo (descarga programada + menú; monitor + Paso 2 + tarea de reportes). Nuevo `estado.bloqueo()`: la descarga y la regeneración se omiten si ya hay una en curso, y el Paso 2 espera hasta 5 min. El bloqueo de reportes (`.reportes.lock`) vive junto al Reporte Maestro, así vale entre PCs. Test `test_bug17_*`.
++- **BUG-18** El Paso 1 no usaba los CUIT del QR: una factura emitida a otro receptor, o con un CUIT emisor que no está en el maestro aunque el nombre coincida con otro proveedor, salía como APROBAR. Ahora va a REVISION con el motivo (`1_preparar_lote.controles_fiscales()`, `CUITS_PROPIOS`). Test `test_bug18_*`.
++- **BUG-19** Conciliación VISA: los importes negativos (`-1.234,56`, `1.234,56-`, `(1.234,56)`) perdían el signo, "1.234" se leía como 1,234, una factura en USD podía conciliar con un movimiento en pesos del mismo número y un alias corto coincidía dentro de otra palabra. Tests `test_bug19_*`.
++- **BUG-20** Cada regeneración de reportes recorría `Facturas a pagar` completa aunque el índice tuviera menos de `CACHE_PAGADAS_TTL_HORAS`, y el monitor de \Compras rearmaba también el reporte de OC (que no depende de \Compras). Ahora se respeta el TTL y el monitor llama `generar_todos_los_reportes(incluir_oc=False)`.
++- Faltaba `pdfplumber` en `requirements.txt` (lo usa `conciliacion_visa.py`): en una instalación limpia fallaban los tests y la opción 7 del menú.
++
+ ### Agregado
+ - **Indexación liviana de facturas pagadas/archivadas en historial y Reporte Maestro** (`reporter.py`, `1_preparar_lote.py`, `procesador_core.py`, `config.py`):
+   - `sincronizar_cache_pagadas()` indexa por nombre de archivo (sin abrir los PDFs) las facturas archivadas en `CARPETAS_ETAPAS` (`PAGADA`, `PARA PAGAR`, `CONTABILIZADA`) en `cache_pagadas.json` con TTL configurable (`CACHE_PAGADAS_TTL_HORAS = 6`).
+diff --git a/Proyecto_facturas_v2/1_preparar_lote.py b/Proyecto_facturas_v2/1_preparar_lote.py
+index 06cc428..e72ec96 100644
+--- a/Proyecto_facturas_v2/1_preparar_lote.py
++++ b/Proyecto_facturas_v2/1_preparar_lote.py
+@@ -9,9 +9,9 @@ from openpyxl.worksheet.datavalidation import DataValidation
+ 
+ from config import ARCHIVO_PROVEEDORES, CARPETA_A, LOTE_DATOS_PATH, REPORTE_MAESTRO_HTML
+ from estado import esperar_archivo_libre, guardar_json, limpiar_mail, podar_remitentes
+-from procesador_core import extraer_datos_pdf, formatear_monto_prefijo, nombre_mes_desde_fecha
++from procesador_core import extraer_datos_pdf, formatear_monto_prefijo, huella_archivo, nombre_mes_desde_fecha
+ from proveedores import buscar_proveedor, cargar_excel_proveedores
+-from reporter import es_factura_duplicada, obtener_facturas_procesadas
++from reporter import _comprobante, clasificar_duplicado, clave_razon, obtener_indice_duplicados, proveedores_con_tarjeta
+ 
+ if hasattr(sys.stdout, 'reconfigure'):
+     sys.stdout.reconfigure(encoding='utf-8')
+@@ -19,6 +19,57 @@ if hasattr(sys.stdout, 'reconfigure'):
+ # 📍 El Excel se ubica directamente en la carpeta de entrada
+ EXCEL_VALIDACION = os.path.join(CARPETA_A, "Validacion_Lote.xlsx")
+ NUMEROS_INVALIDOS = ["SinNumero", "N/A", "S_N"]
++# CUITs a nombre de los cuales tiene que estar emitida la factura (TELCOM y EUROSAT)
++from pdf_rules import REGLAS_EXTRACCION as _R
++CUITS_PROPIOS = {_R["cuit_propio"], _R["cuit_eurosat"]}
++
++
++def controles_fiscales(datos, nombre_final, base_prov):
++    """
++    BUG-18 (SDD v4 §10.4): avisos que mandan la factura a REVISION.
++    - El QR AFIP dice que el receptor es otro CUIT (factura emitida a otra empresa).
++    - El CUIT del emisor no está en el maestro pero el nombre coincide con otro proveedor
++      (posible CUIT mal leído o proveedor con dos CUIT).
++    Devuelve la lista de avisos (vacía si todo está bien).
++    """
++    avisos = []
++    receptor = "".join(ch for ch in str(datos.get("cuit_receptor") or "") if ch.isdigit())
++    if receptor and len(receptor) == 11 and receptor not in CUITS_PROPIOS:
++        avisos.append(f"Emitida a otro CUIT ({receptor}), no a TELCOM ni a EUROSAT")
++    cuit = "".join(ch for ch in str(datos.get("cuit") or "") if ch.isdigit())
++    if cuit and base_prov and cuit not in base_prov:
++        otros = [c for c, d in base_prov.items() if d.get("nombre") == nombre_final]
++        if otros:
++            avisos.append(f"El CUIT {cuit} no está en el maestro; el nombre coincide con el CUIT {otros[0]}")
++    return avisos
++# BUG-13: un proveedor cuenta como "pagado con tarjeta" si al menos este porcentaje de sus
++# facturas registradas (y al menos 2) fueron VISA. Por debajo, solo se avisa en Motivo.
++PROPORCION_TARJETA_FUERTE = 0.8
++_RX_TARJETA_ARCHIVO = re.compile(r"\b(visa|visacorpo|visa corpo|tarjeta)\b", re.IGNORECASE)
++_RELLENO_REVISAR = openpyxl.styles.PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
++
++
++def evaluar_tarjeta(archivo, datos, cuit, nombre_proveedor, historial_tarjeta):
++    """
++    Decide si la factura se marca como VISA (Tarjeta = SI, autorizada directo, ADR-0014).
++    BUG-13: antes bastaba con que el PDF dijera "visa" o "tarjeta" en cualquier parte
++    (ej. medios de pago en el pie) y la factura salteaba la autorización del sector.
++    Devuelve (es_tarjeta, nota). Solo hay SI con señal fuerte; las pistas débiles van a la nota.
++    """
++    if _RX_TARJETA_ARCHIVO.search(archivo):
++        return True, "Tarjeta: el nombre del archivo indica VISA"
++    visa, total = 0, 0
++    for clave in (cuit, clave_razon(nombre_proveedor)):
++        if clave and clave in historial_tarjeta:
++            visa, total = historial_tarjeta[clave]
++            break
++    if visa >= 2 and visa / total >= PROPORCION_TARJETA_FUERTE:
++        return True, f"Tarjeta: proveedor pagado con tarjeta ({visa} de {total} facturas)"
++    if visa:
++        return False, f"Tarjeta: revisar, el proveedor se pagó con tarjeta {visa} de {total} veces"
++    if datos.get("es_tarjeta"):
++        return False, "Tarjeta: revisar, el PDF menciona VISA o tarjeta"
++    return False, ""
+ 
+ # Orden de columnas del Excel. Las editables por el usuario: Sector, OC_Detectada,
+ # Adjuntos_Extra, Tarjeta, Autorizar_Directo, Nombre_Propuesto, Acción.
+@@ -28,7 +79,7 @@ COLUMNAS = [
+     "Adjuntos_Extra", "Tarjeta", "Autorizar_Directo", "Nombre_Propuesto",
+     "Estado_Historial", "Acción",
+     # Informativas (MEJ-02 / MEJ-01)
+-    "CUIT", "Neto", "IVA_21", "IVA_10_5", "IVA_27", "Otros_Impuestos",
++    "CUIT", "Punto_Venta", "Letra", "Neto", "IVA_21", "IVA_10_5", "IVA_27", "Otros_Impuestos",
+     "Items_Detectados", "QR_AFIP", "Motivo",
+     # Recopilación de remitente y confirmación al proveedor
+     "Mail_Remitente", "Enviar_Confirmacion",
+@@ -74,6 +125,14 @@ def _formatear_excel(worksheet):
+         "Autorizar_Directo": '"NO,SI"',
+         "Enviar_Confirmacion": '"NO,SI"',
+     }
++    # BUG-13: la decisión de tarjeta se resalta para que alguien la mire antes del Paso 2
++    if "Tarjeta" in indices and "Motivo" in indices:
++        for r_idx in range(2, worksheet.max_row + 1):
++            motivo = str(worksheet.cell(row=r_idx, column=indices["Motivo"]).value or "")
++            if "Tarjeta:" in motivo:
++                worksheet.cell(row=r_idx, column=indices["Tarjeta"]).fill = _RELLENO_REVISAR
++                worksheet.cell(row=r_idx, column=indices["Motivo"]).fill = _RELLENO_REVISAR
++
+     for col, formula in listas.items():
+         if col in indices:
+             letra = openpyxl.utils.get_column_letter(indices[col])
+@@ -110,15 +169,16 @@ def generar_excel_lote():
+ 
+     print("📥 Cargando bases de proveedores, sectores e historial...")
+     base_prov = cargar_excel_proveedores(ARCHIVO_PROVEEDORES)
+-    facturas_procesadas_historico = obtener_facturas_procesadas(REPORTE_MAESTRO_HTML)
+-    print(f"🛡️ Historial cargado: {len(facturas_procesadas_historico)} facturas registradas previamente.")
++    indice_historial = obtener_indice_duplicados(REPORTE_MAESTRO_HTML)
++    historial_tarjeta = proveedores_con_tarjeta()
++    print(f"🛡️ Historial cargado: {len(indice_historial)} comprobantes registrados previamente.")
+     remitentes = podar_remitentes(archivos)
+     if remitentes:
+         print(f"📧 Remitentes de Outlook conocidos para {len(remitentes)} PDF(s).")
+ 
+     datos_excel = []
+     datos_lote = {}
+-    vistos_en_lote = set()
++    vistos_en_lote = []   # comprobantes de este lote, mismo formato que el índice del historial
+ 
+     for archivo in archivos:
+         ruta_completa = os.path.join(CARPETA_A, archivo)
+@@ -129,6 +189,7 @@ def generar_excel_lote():
+         print(f"   └─ Link al PDF: {url_pdf}")
+ 
+         mail_remitente = limpiar_mail(remitentes.get(archivo, ""))
++        sha256 = huella_archivo(ruta_completa)
+         exito, datos = extraer_datos_pdf(ruta_completa, remitente=mail_remitente)
+ 
+         # ─── CASO 1: NO ES FACTURA O ES CATÁLOGO (>3 PÁGS) ────────────────
+@@ -151,7 +212,7 @@ def generar_excel_lote():
+         if oc_extraida_limpia.endswith('.0'):
+             oc_extraida_limpia = oc_extraida_limpia[:-2]
+ 
+-        es_tarjeta = datos.get("es_tarjeta", False) or bool(re.search(r"\b(visa|visacorpo|visa corpo|tarjeta)\b", archivo, re.IGNORECASE))
++        es_tarjeta, nota_tarjeta = evaluar_tarjeta(archivo, datos, datos.get("cuit", ""), nombre_final, historial_tarjeta)
+         prefijo_tarjeta = "(VISA CORPO) " if es_tarjeta else ""
+         prefijo_monto = (formatear_monto_prefijo(datos.get("total")) + " ") if (es_tarjeta and formatear_monto_prefijo(datos.get("total"))) else ""
+         es_eurosat = datos.get("es_eurosat", False)
+@@ -163,18 +224,20 @@ def generar_excel_lote():
+             nombre_sugerido += f" -OC {oc_extraida_limpia}"
+ 
+         # ─── CASO 3: DETECCIÓN DE DUPLICADAS (HISTORIAL + EN MISMO LOTE) ──
++        # BUG-10: clave canónica CUIT + tipo + letra + punto de venta + número, y huella del PDF.
+         razon_limpia = re.sub(r'^(\([^)]+\)\s*)+', '', nombre_final).strip().upper()
+-        identificador_prov = str(datos.get("cuit", "")).strip() or razon_limpia
+         numero_valido = nro_str not in NUMEROS_INVALIDOS
+-
+-        es_duplicada_historico = numero_valido and es_factura_duplicada(
+-            razon_limpia, nro_str, facturas_procesadas_historico
+-        )
+-
+-        clave_lote = (identificador_prov, nro_str)
+-        es_duplicada_lote = numero_valido and clave_lote in vistos_en_lote
+-        if numero_valido:
+-            vistos_en_lote.add(clave_lote)
++        comprobante = {"rs": razon_limpia, "nro": nro_str if numero_valido else "", "tipo": tipo_str,
++                       "cuit": datos.get("cuit", ""), "pv": datos.get("punto_venta", ""),
++                       "letra": datos.get("letra", ""), "sha256": sha256}
++
++        nivel_h, origen_h = clasificar_duplicado(comprobante, indice_historial)
++        nivel_l, origen_l = (None, None) if nivel_h == "seguro" else clasificar_duplicado(comprobante, vistos_en_lote)
++        es_duplicada_historico = nivel_h == "seguro"
++        es_duplicada_lote = nivel_l == "seguro"
++        es_posible_duplicada = not (es_duplicada_historico or es_duplicada_lote) and "posible" in (nivel_h, nivel_l)
++        origen_duplicado = origen_h if nivel_h else origen_l
++        vistos_en_lote.append(_comprobante(**comprobante, origen=f"este lote ({archivo})"))
+ 
+         fila = _fila_base(archivo, link_formula)
+         fila.update({
+@@ -190,6 +253,8 @@ def generar_excel_lote():
+             "Tarjeta": "SI" if es_tarjeta else "NO",
+             "Autorizar_Directo": "SI" if es_tarjeta else "NO",
+             "CUIT": datos.get("cuit", ""),
++            "Punto_Venta": datos.get("punto_venta", ""),
++            "Letra": datos.get("letra", ""),
+             "Neto": datos.get("neto"),
+             "IVA_21": datos.get("iva_21"),
+             "IVA_10_5": datos.get("iva_105"),
+@@ -201,9 +266,14 @@ def generar_excel_lote():
+         })
+ 
+         if es_duplicada_historico:
+-            print(f"  🛑 DUPLICADA EN HISTORIAL: {nombre_final} {nro_str} ya fue procesada anteriormente.")
++            print(f"  🛑 DUPLICADA EN HISTORIAL: {nombre_final} {nro_str} ya fue procesada ({origen_duplicado}).")
+             fila.update({"Nombre_Propuesto": f"{nombre_sugerido} [DUPLICADA HISTORIAL]",
+-                         "Estado_Historial": "YA PROCESADA (HISTORIAL)", "Acción": "RECHAZAR"})
++                         "Estado_Historial": "YA PROCESADA (HISTORIAL)", "Acción": "RECHAZAR",
++                         "Motivo": f"Duplicada: {origen_duplicado}"})
++        elif es_posible_duplicada:
++            print(f"  ⚠️ POSIBLE DUPLICADA: {nombre_final} {nro_str} se parece a {origen_duplicado}. A revisión.")
++            fila.update({"Nombre_Propuesto": nombre_sugerido, "Estado_Historial": "POSIBLE DUPLICADA",
++                         "Acción": "REVISION", "Motivo": f"Posible duplicado: {origen_duplicado}"})
+         elif es_duplicada_lote:
+             print(f"  🛑 DUPLICADA EN LOTE: {nombre_final} {nro_str} aparece varias veces en la misma carpeta.")
+             fila.update({"Nombre_Propuesto": f"{nombre_sugerido} [DUPLICADA EN LOTE]",
+@@ -213,11 +283,17 @@ def generar_excel_lote():
+                          "Acción": "RECHAZAR" if es_lista_negra else "APROBAR",
+                          "Motivo": "PROVEEDOR EN LISTA NEGRA" if es_lista_negra else ""})
+ 
++        avisos = controles_fiscales(datos, nombre_final, base_prov)
++        if avisos and fila["Acción"] == "APROBAR":
++            fila["Acción"] = "REVISION"
++        for nota in avisos + ([nota_tarjeta] if nota_tarjeta else []):
++            fila["Motivo"] = f"{fila['Motivo']} | {nota}" if fila.get("Motivo") else nota
+         datos_excel.append(fila)
+         datos_lote[archivo] = {k: datos.get(k) for k in
+                                ("cuit", "fecha_emision", "neto", "iva_21", "iva_105", "iva_27",
+-                                "otros_impuestos", "total", "items", "qr_afip", "cae")}
++                                "otros_impuestos", "total", "items", "qr_afip", "cae", "punto_venta", "letra")}
+         datos_lote[archivo]["remitente"] = mail_remitente
++        datos_lote[archivo]["sha256"] = sha256
+ 
+     df = pd.DataFrame(datos_excel, columns=COLUMNAS)
+ 
+diff --git a/Proyecto_facturas_v2/2_procesar_lote.py b/Proyecto_facturas_v2/2_procesar_lote.py
+index a6dc603..fc7a9a2 100644
+--- a/Proyecto_facturas_v2/2_procesar_lote.py
++++ b/Proyecto_facturas_v2/2_procesar_lote.py
+@@ -12,10 +12,10 @@ from datetime import datetime
+ import pandas as pd
+ 
+ from config import (CARPETA_A, CARPETA_AUTORIZACION, CARPETA_B, CARPETA_C, CARPETA_REVISION,
+-                    CARPETA_FACTURAS_VISA, LOTE_DATOS_PATH, REPORTE_MAESTRO_EXCEL)
+-from estado import (cargar_json, esperar_archivo_libre, limpiar_mail,
++                    LOTE_DATOS_PATH, REPORTE_MAESTRO_EXCEL)
++from estado import (bloqueo, cargar_json, esperar_archivo_libre, limpiar_mail,
+                     registrar_facturas, registrar_mails_proveedores)
+-from procesador_core import (formatear_monto_prefijo, fusionar_pdfs_adjuntos,
++from procesador_core import (carpeta_facturas_visa, formatear_monto_prefijo, fusionar_pdfs_adjuntos,
+                             obtener_ruta_unica, parsear_monto)
+ import notificador_proveedores
+ import notificador_sectores
+@@ -85,20 +85,53 @@ def mover_archivo_seguro(origen, destino):
+         return False, str(e)
+ 
+ 
++_RX_PREFIJO = re.compile(r"^\s*(?:\$\d+(?:[.,]\d+)?|\((?:VISA CORPO|EUROSAT)\))\s*", re.IGNORECASE)
++_RX_MONTO = re.compile(r"^\$\d+(?:[.,]\d+)?$")
++
++
++def separar_prefijos(nombre_propuesto):
++    """
++    Separa los prefijos de control del nombre ("$monto", "(VISA CORPO)", "(EUROSAT)"),
++    estén en el orden que estén y aunque se repitan.
++    Devuelve (resto_del_nombre, monto_previo, tenia_visa, tenia_eurosat).
++    """
++    resto, monto, visa, eurosat = nombre_propuesto.strip(), "", False, False
++    while True:
++        m = _RX_PREFIJO.match(resto)
++        if not m:
++            break
++        token = m.group(0).strip()
++        if _RX_MONTO.match(token):
++            monto = monto or token
++        elif "VISA" in token.upper():
++            visa = True
++        else:
++            eurosat = True
++        resto = resto[m.end():]
++    return resto.strip(), monto, visa, eurosat
++
++
+ def _ajustar_prefijos(nombre_propuesto, row):
++    """
++    Arma los prefijos en un único orden canónico: "[(VISA CORPO)] [(EUROSAT)] (MES) ...".
++    BUG-07: antes, si el nombre venía del Paso 1 como "$monto (VISA CORPO) ...", se volvía a
++    anteponer "(VISA CORPO)" (y luego el monto), y Tarjeta = NO no quitaba la marca.
++    El monto lo antepone después la regla VISA. Devuelve (nombre, empresa, es_visa, monto_previo).
++    """
++    resto, monto_previo, tenia_visa, tenia_eurosat = separar_prefijos(nombre_propuesto)
++
+     valor_tarjeta = _texto(row, "Tarjeta").upper()
+-    if valor_tarjeta in VALORES_SI and not nombre_propuesto.upper().startswith("(VISA CORPO)"):
+-        nombre_propuesto = f"(VISA CORPO) {nombre_propuesto}"
+-    elif valor_tarjeta in ("NO", "N", "FALSE", "0") and nombre_propuesto.upper().startswith("(VISA CORPO)"):
+-        nombre_propuesto = re.sub(r'^\(VISA CORPO\)\s*', '', nombre_propuesto, flags=re.IGNORECASE).strip()
+-
+-    empresa = "EUROSAT" if ("(EUROSAT)" in nombre_propuesto.upper() or _texto(row, "Empresa").upper() == "EUROSAT") else "TELCOM VENTURES"
+-    if empresa == "EUROSAT" and "(EUROSAT)" not in nombre_propuesto.upper():
+-        if nombre_propuesto.upper().startswith("(VISA CORPO)"):
+-            nombre_propuesto = f"(VISA CORPO) (EUROSAT) {nombre_propuesto[12:].strip()}"
+-        else:
+-            nombre_propuesto = f"(EUROSAT) {nombre_propuesto}"
+-    return nombre_propuesto, empresa
++    if valor_tarjeta in VALORES_SI:
++        es_visa = True
++    elif valor_tarjeta in ("NO", "N", "FALSE", "0"):
++        es_visa = False
++    else:
++        es_visa = tenia_visa  # columna vacía: se respeta lo que traía el nombre
++
++    empresa = "EUROSAT" if (tenia_eurosat or _texto(row, "Empresa").upper() == "EUROSAT") else "TELCOM VENTURES"
++
++    prefijos = ("(VISA CORPO) " if es_visa else "") + ("(EUROSAT) " if empresa == "EUROSAT" else "")
++    return f"{prefijos}{resto}", empresa, es_visa, monto_previo
+ 
+ 
+ def ajustar_sector_en_nombre(nombre_propuesto, sector):
+@@ -127,7 +160,7 @@ def _actualizar_excel_maestro(datos_para_html):
+         if 'Fecha' in df_hist.columns and 'Fecha Carga' not in df_hist.columns:
+             df_hist.rename(columns={'Fecha': 'Fecha Carga'}, inplace=True)
+         df = pd.concat([df_hist, df_nuevos], ignore_index=True)
+-        df.drop_duplicates(subset=["Razón Social", "Nro Comprobante"], keep="last", inplace=True)
++        df = df.drop_duplicates(subset=[c for c in ("Razón Social", "Tipo", "Nro Comprobante") if c in df.columns], keep="last")
+         if not esperar_archivo_libre(REPORTE_MAESTRO_EXCEL):
+             print("⚠️ Reporte_Maestro.xlsx sigue abierto: no se actualizó (se completa en la próxima corrida).")
+             return
+@@ -203,8 +236,12 @@ def procesar_excel_lote():
+         # ─── APROBAR ────────────────────────────────────────────────────────
+         nro_comp = _texto(row, "Nro_Comprobante")
+         razon_social = _texto(row, "Razón_Social", "Razon_Social")
++        extra = datos_lote.get(archivo_orig, {})
++        punto_venta = _texto(row, "Punto_Venta") or str(extra.get("punto_venta") or "")
++        letra = (_texto(row, "Letra") or str(extra.get("letra") or "")).upper()
+ 
+-        clave_proc = (razon_social.upper(), nro_comp)
++        # BUG-10: el tipo, la letra y el punto de venta también distinguen comprobantes
++        clave_proc = (razon_social.upper(), (_texto(row, "Tipo") or "FC").upper(), letra, punto_venta, nro_comp)
+         if nro_comp not in NUMEROS_INVALIDOS:
+             if clave_proc in aprobados_en_ejecucion:
+                 print(f"🛑 DUPLICADO OMITIDO EN PROCESAMIENTO: {archivo_orig} (Comp. {nro_comp}) ya fue procesado en este lote. Moviendo a 'no es factura' para evitar legajos duplicados.")
+@@ -226,6 +263,7 @@ def procesar_excel_lote():
+         archivos_a_fusionar = [ruta_completa]
+ 
+         # 1. Fusión de OC
++        ruta_oc = None
+         if oc_detectada:
+             ruta_oc = oc_manager.buscar_pdf_oc(oc_detectada)
+             if ruta_oc:
+@@ -245,14 +283,11 @@ def procesar_excel_lote():
+             else:
+                 print(f"  ⚠️ Archivo extra no encontrado: {r_extra}")
+ 
+-        nombre_propuesto, empresa_val = _ajustar_prefijos(nombre_propuesto, row)
++        nombre_propuesto, empresa_val, es_factura_visa, monto_previo = _ajustar_prefijos(nombre_propuesto, row)
+         nombre_propuesto = ajustar_sector_en_nombre(nombre_propuesto, sector_editado)
+ 
+-        # ─── REGLA VISA: Detección, autorización directa y prefijo de monto ─
+-        valor_tarjeta = _texto(row, "Tarjeta").upper()
+-        es_factura_visa = valor_tarjeta in VALORES_SI or "(VISA CORPO)" in nombre_propuesto.upper()
++        # ─── REGLA VISA: autorización directa y prefijo de monto ───────────
+ 
+-        extra = datos_lote.get(archivo_orig, {})
+         fecha_emision = _texto(row, "Fecha_Emision") or extra.get("fecha_emision") or ""
+         total = parsear_monto(_texto(row, "Total"))
+         if total is None:
+@@ -260,11 +295,10 @@ def procesar_excel_lote():
+ 
+         if es_factura_visa:
+             es_autorizada_directo = True
+-            prefijo_monto = formatear_monto_prefijo(total)
+-            if prefijo_monto and not nombre_propuesto.startswith(prefijo_monto + " "):
+-                # Evitar duplicar si ya tenía otro prefijo de monto previo
+-                nombre_sin_monto = re.sub(r"^\$\d+(?:\.\d+)?\s*", "", nombre_propuesto).strip()
+-                nombre_propuesto = f"{prefijo_monto} {nombre_sin_monto}"
++            # Un solo monto al frente (los prefijos viejos ya se quitaron en _ajustar_prefijos)
++            prefijo_monto = formatear_monto_prefijo(total) or monto_previo
++            if prefijo_monto:
++                nombre_propuesto = f"{prefijo_monto} {nombre_propuesto}"
+         else:
+             es_autorizada_directo = _texto(row, "Autorizar_Directo", "Autorizar").upper() in VALORES_SI
+ 
+@@ -273,9 +307,9 @@ def procesar_excel_lote():
+         ruta_destino_c = obtener_ruta_unica(os.path.join(CARPETA_C, nombre_limpio))
+ 
+         if es_factura_visa:
+-            # Facturas Visa NO se guardan en AUTORIZACION DE FACTURAS
+-            # Se guardan directamente en \RESUMENES VISA\2026\facturas visa
+-            carpeta_destino_secundario = CARPETA_FACTURAS_VISA
++            # Facturas Visa NO se guardan en AUTORIZACION DE FACTURAS: van directo a
++            # \RESUMENES VISA\<año de emisión>\facturas visa (BUG-06: antes el año era fijo)
++            carpeta_destino_secundario = carpeta_facturas_visa(fecha_emision)
+             estado_registro = "AUTORIZADA"
+         elif es_autorizada_directo:
+             carpeta_destino_secundario = os.path.join(CARPETA_AUTORIZACION, sector_editado, "AUTORIZADA")
+@@ -284,27 +318,46 @@ def procesar_excel_lote():
+             carpeta_destino_secundario = os.path.join(CARPETA_AUTORIZACION, sector_editado)
+             estado_registro = "PENDIENTE"
+ 
++        creados = []   # BUG-11: lo que se creó en esta factura, para deshacerlo si algo falla
+         try:
+             os.makedirs(carpeta_destino_secundario, exist_ok=True)
+             ruta_destino_secundario = obtener_ruta_unica(os.path.join(carpeta_destino_secundario, nombre_limpio))
+ 
+             if len(archivos_a_fusionar) > 1:
+                 fusionar_pdfs_adjuntos(archivos_a_fusionar, ruta_destino_c)
++                creados.append(ruta_destino_c)
+                 shutil.copy2(ruta_destino_c, ruta_destino_secundario)
++                creados.append(ruta_destino_secundario)
+                 try:
+                     os.remove(ruta_completa)
+                 except Exception:
+                     print(f"  ⚠️ No se pudo borrar el original de la Carpeta A (¿abierto?): {archivo_orig}")
+             else:
+                 shutil.copy2(ruta_completa, ruta_destino_c)
++                creados.append(ruta_destino_c)
+                 ok, detalle = mover_archivo_seguro(ruta_completa, ruta_destino_secundario)
+                 if not ok:
+                     raise OSError(detalle)
+ 
+         except Exception as e:
++            # Sin esto quedaba la copia en \Compras y el original en la Carpeta A:
++            # al reintentar aparecía un "(1)" duplicado.
++            for ruta_creada in reversed(creados):
++                if os.path.exists(ruta_creada) and os.path.exists(ruta_completa):
++                    try:
++                        os.remove(ruta_creada)
++                    except OSError:
++                        print(f"  ⚠️ No se pudo deshacer {ruta_creada}: borralo a mano antes de reintentar.")
+             print(f"❌ No se pudo archivar {archivo_orig}: {e}. Queda en la Carpeta A para reintentar.")
+             continue
+ 
++        # BUG-12: la OC queda registrada como consumida (antes solo lo hacía el modo interactivo)
++        if ruta_oc:
++            try:
++                oc_manager.registrar_consumo_oc(oc_detectada, os.path.basename(ruta_destino_c))
++            except Exception as e:
++                print(f"  ⚠️ No se pudo registrar el consumo de la OC {oc_detectada}: {e}")
++
+         nombre_final = os.path.basename(ruta_destino_c)
+         if es_factura_visa:
+             print(f"✅ APROBADA [VISA]: {nombre_final} -> Enviada a RESUMENES VISA (facturas visa)")
+@@ -342,6 +395,9 @@ def procesar_excel_lote():
+             "cuit": cuit_val,
+             "tipo": _texto(row, "Tipo"),
+             "numero": nro_comp,
++            "punto_venta": punto_venta,
++            "letra": letra,
++            "sha256": extra.get("sha256", ""),
+             "fecha_emision": fecha_emision,
+             "sector": sector_editado,
+             "estado": estado_registro,
+@@ -397,14 +453,20 @@ def procesar_excel_lote():
+ 
+     if datos_para_html:
+         print("🔄 Actualizando reportes...")
+-        try:
+-            reporter.agregar_al_reporte_maestro(datos_para_html)
+-            _actualizar_excel_maestro(datos_para_html)
+-            reporter.generar_reportes_sector()
+-            reporter.generar_reporte_detallado()
+-            print("✅ Reportes actualizados exitosamente.")
+-        except Exception as e:
+-            print(f"⚠️ Error actualizando reportes: {e}")
++        # BUG-17: espera (hasta 5 min) si el monitor o la tarea programada los está regenerando
++        with bloqueo("reportes", reporter.carpeta_bloqueo_reportes(), espera_seg=300) as ok:
++            if not ok:
++                print("⚠️ Los reportes siguen ocupados: las facturas quedaron archivadas y registradas, "
++                      "y se suman al maestro en la próxima regeneración.")
++            else:
++                try:
++                    reporter.agregar_al_reporte_maestro(datos_para_html)
++                    _actualizar_excel_maestro(datos_para_html)
++                    reporter.generar_reportes_sector()
++                    reporter.generar_reporte_detallado()
++                    print("✅ Reportes actualizados exitosamente.")
++                except Exception as e:
++                    print(f"⚠️ Error actualizando reportes: {e}")
+ 
+         # Aviso por mail a cada sector (apagado por defecto: ver config NOTIFICACION_MODO)
+         try:
+diff --git a/Proyecto_facturas_v2/auto_downloader.py b/Proyecto_facturas_v2/auto_downloader.py
+index 6bc9299..ebc5176 100644
+--- a/Proyecto_facturas_v2/auto_downloader.py
++++ b/Proyecto_facturas_v2/auto_downloader.py
+@@ -39,6 +39,10 @@ log = logging.getLogger(__name__)
+ # ─────────────────────────────────────────────────────────────────────────────
+ 
+ DIAS_ATRAS_FALLBACK = 30  # Valor por defecto si no hay tracking
++# BUG-16: se vuelve a mirar esta cantidad de días antes del último mail procesado, para que un
++# mail que falló no quede para siempre antes de la fecha de corte. Los ya procesados se saltean
++# solos (emails_procesados.json), así que repasar unos días no descarga nada dos veces.
++DIAS_REPASO = 7
+ 
+ 
+ def obtener_fecha_desde_tracking():
+@@ -74,8 +78,10 @@ def obtener_fecha_desde_tracking():
+             return None
+ 
+         ultima_fecha = max(fechas)
+-        resultado = ultima_fecha.strftime("%d/%m/%Y")
+-        log.info(f"Fecha extraida del tracking: {resultado} ({len(procesados)} emails registrados)")
++        desde = ultima_fecha - timedelta(days=DIAS_REPASO)
++        resultado = desde.strftime("%d/%m/%Y")
++        log.info(f"Ultimo mail procesado: {ultima_fecha:%d/%m/%Y} ({len(procesados)} emails registrados). "
++                 f"Se busca desde {resultado} ({DIAS_REPASO} dias de repaso para reintentar errores)")
+         return resultado
+ 
+     except json.JSONDecodeError:
+diff --git a/Proyecto_facturas_v2/config.py b/Proyecto_facturas_v2/config.py
+index e4f1005..49cad5f 100644
+--- a/Proyecto_facturas_v2/config.py
++++ b/Proyecto_facturas_v2/config.py
+@@ -5,6 +5,7 @@
+ #     NO edites este archivo: copiá config_local.example.py como config_local.py
+ #     y sobrescribí ahí solo lo que haga falta (config_local.py no se sube a git).
+ import os
++from datetime import date
+ 
+ # ─── BASE DE RUTAS LOCALES ───────────────────────────────────────────────────
+ _USUARIO    = os.environ.get("USERNAME") or os.path.basename(os.path.expanduser("~"))
+@@ -33,12 +34,18 @@ CARPETA_C            = CARPETA_COMPRAS          # alias histórico, lo usan todo
+ CARPETA_AUTORIZACION = rf"{_AYF}\AUTORIZACION DE FACTURAS"
+ CARPETA_OC           = rf"{_SERVIDOR}\Compras\OC TELCOM"
+ CARPETA_RESUMENES_VISA = rf"{_AYF}\Contabilidad\RESUMENES VISA"
+-CARPETA_FACTURAS_VISA  = rf"{CARPETA_RESUMENES_VISA}\2026\facturas visa"
++# Facturas VISA: una carpeta por año. "{anio}" se reemplaza por el año de la FECHA DE
++# EMISIÓN de la factura (ver procesador_core.carpeta_facturas_visa). No poner el año fijo.
++CARPETA_FACTURAS_VISA  = rf"{CARPETA_RESUMENES_VISA}\{{anio}}\facturas visa"
+ 
+ # Carpetas donde el reporte busca "gemelos" para saber en qué etapa contable está
+ # cada factura: (ruta, recursiva, etapa, nivel). Mayor nivel = etapa más avanzada.
++# Las facturas pagadas se archivan en "Facturas a pagar\<año>": se recorren todos los años
++# desde ANIO_INICIO_PAGADAS hasta el actual (las carpetas que no existen se saltean).
++ANIO_INICIO_PAGADAS = 2026
+ CARPETAS_ETAPAS = [
+-    (rf"{_AYF}\Facturas a pagar\2026",           True,  "PAGADA",        4),
++    *[(rf"{_AYF}\Facturas a pagar\{_anio}", True, "PAGADA", 4)
++      for _anio in range(date.today().year, ANIO_INICIO_PAGADAS - 1, -1)],
+     (rf"{_AYF}\Facturas a pagar\Periodo Actual", True,  "PARA PAGAR",    3),
+     (rf"{_AYF}\Contabilidad",                    False, "CONTABILIZADA", 2),
+     (CARPETA_COMPRAS,                            False, "ENTRADA",       1),
+diff --git a/Proyecto_facturas_v2/downloader.py b/Proyecto_facturas_v2/downloader.py
+index cae94f7..a7a9460 100644
+--- a/Proyecto_facturas_v2/downloader.py
++++ b/Proyecto_facturas_v2/downloader.py
+@@ -9,7 +9,7 @@ except ImportError:  # versiones viejas
+     import fitz
+ 
+ from config import CARPETA_A, ESTADO_EMAILS
+-from estado import agregar_remitentes, cargar_json, guardar_json
++from estado import agregar_remitentes, bloqueo, cargar_json, guardar_json
+ 
+ CARPETA_OUTLOOK = "Compras"
+ REMITENTES_IGNORADOS = ("gire",)
+@@ -101,6 +101,15 @@ def _mover_a_entrada(origen, nombre_final):
+ 
+ 
+ def descargar_facturas_outlook(fecha_inicio="", filtro_proveedor=""):
++    """Descarga los adjuntos nuevos. BUG-17: si ya hay otra descarga en curso, no hace nada."""
++    with bloqueo("descarga") as ok:
++        if not ok:
++            print("Se omite esta descarga: la anterior sigue en curso.")
++            return {}
++        return _descargar_facturas_outlook(fecha_inicio, filtro_proveedor)
++
++
++def _descargar_facturas_outlook(fecha_inicio="", filtro_proveedor=""):
+     print(f"Conectando a Outlook (Carpeta: {CARPETA_OUTLOOK})...")
+     try:
+         import win32com.client
+diff --git a/Proyecto_facturas_v2/estado.py b/Proyecto_facturas_v2/estado.py
+index ab9d661..c342538 100644
+--- a/Proyecto_facturas_v2/estado.py
++++ b/Proyecto_facturas_v2/estado.py
+@@ -2,6 +2,7 @@
+ import json
+ import os
+ import time
++from contextlib import contextmanager
+ from datetime import datetime
+ 
+ from config import (EXCEL_MAILS_PROVEEDORES, MAILS_PROVEEDORES_PATH,
+@@ -211,6 +212,68 @@ def iniciar_log_auditoria(nombre_proceso):
+         return None
+ 
+ 
++# ─── BLOQUEO ENTRE PROCESOS (BUG-17) ─────────────────────────────────────────
++@contextmanager
++def bloqueo(nombre, carpeta=None, espera_seg=0, vencimiento_min=120):
++    """
++    Evita que dos procesos hagan lo mismo a la vez (la descarga programada y la del menú,
++    el monitor y el Paso 2 reescribiendo los reportes). Uso:
++        with bloqueo("reportes", carpeta) as ok:
++            if not ok: return
++    Crea <carpeta>/.<nombre>.lock de forma exclusiva y lo borra al salir. Si está tomado espera
++    hasta espera_seg; un lock de más de vencimiento_min minutos (proceso que se cortó) se descarta.
++    """
++    from config import LOGS_DIR
++    carpeta = carpeta or LOGS_DIR
++    ruta = os.path.join(carpeta, f".{nombre}.lock")
++    limite = time.time() + espera_seg
++    tomado = False
++    while True:
++        try:
++            os.makedirs(carpeta, exist_ok=True)
++            fd = os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
++            with os.fdopen(fd, "w", encoding="utf-8") as f:
++                f.write(f"{os.environ.get('USERNAME', '?')} pid={os.getpid()} {datetime.now():%d/%m/%Y %H:%M:%S}\n")
++            tomado = True
++            break
++        except FileExistsError:
++            try:
++                edad_min = (time.time() - os.path.getmtime(ruta)) / 60
++            except OSError:
++                continue  # lo acaban de liberar: reintentar
++            if edad_min > vencimiento_min:
++                print(f"⚠️ Se descarta un bloqueo viejo ({edad_min:.0f} min): {ruta}")
++                try:
++                    os.remove(ruta)
++                except OSError:
++                    pass
++                continue
++            if time.time() >= limite:
++                break
++            time.sleep(2)
++        except OSError as e:
++            # Sin permiso para crear el lock (p. ej. red caída): seguir sin bloqueo antes que no operar
++            print(f"⚠️ No se pudo crear el bloqueo {ruta}: {e}")
++            tomado = True
++            ruta = None
++            break
++    if not tomado:
++        try:
++            with open(ruta, encoding="utf-8") as f:
++                quien = f.read().strip()
++        except OSError:
++            quien = "?"
++        print(f"⏳ Otro proceso está trabajando ({nombre}: {quien}).")
++    try:
++        yield tomado
++    finally:
++        if tomado and ruta:
++            try:
++                os.remove(ruta)
++            except OSError:
++                pass
++
++
+ # ─── ARCHIVOS BLOQUEADOS (Excel abierto) ─────────────────────────────────────
+ def archivo_bloqueado(ruta):
+     if not os.path.exists(ruta):
+diff --git a/Proyecto_facturas_v2/monitor_compras.py b/Proyecto_facturas_v2/monitor_compras.py
+index 831d9d5..3c9891d 100644
+--- a/Proyecto_facturas_v2/monitor_compras.py
++++ b/Proyecto_facturas_v2/monitor_compras.py
+@@ -55,7 +55,8 @@ def regenerar():
+     inicio = time.time()
+     print(f"\n[{datetime.now():%d/%m/%Y %H:%M:%S}] 🔄 Regenerando reportes...")
+     try:
+-        reporter.generar_todos_los_reportes()
++        # BUG-20: el reporte de OC no depende de \Compras; se regenera con ejecutar_reportes.bat / menú 4
++        reporter.generar_todos_los_reportes(incluir_oc=False)
+         print(f"✅ Reportes al día ({time.time() - inicio:.0f} s).")
+     except Exception as e:
+         print(f"⚠️ Error regenerando reportes: {e}")
+diff --git a/Proyecto_facturas_v2/oc_manager.py b/Proyecto_facturas_v2/oc_manager.py
+index 4041873..78a5fa5 100644
+--- a/Proyecto_facturas_v2/oc_manager.py
++++ b/Proyecto_facturas_v2/oc_manager.py
+@@ -97,14 +97,26 @@ def registrar_consumo_oc(nro_oc, nombre_factura):
+     return False
+ 
+ def buscar_pdf_oc(nro_oc):
++    """
++    Devuelve el PDF de la OC cuyo nombre contiene el número COMPLETO ("21029.pdf",
++    "21029 ERICNET.pdf", "OC 21029.pdf"). BUG-08: antes bastaba con que el número
++    apareciera dentro de otro ("210" encontraba "21029 ERICNET.pdf").
++    Si hay varios candidatos y ninguno se llama exactamente así, no adjunta nada y avisa.
++    """
++    import re
+     carpeta_oc = CARPETA_OC
+-    if not os.path.exists(carpeta_oc):
++    nro = str(nro_oc or "").strip()
++    if nro.endswith(".0"):
++        nro = nro[:-2]
++    if not nro.isdigit() or not os.path.exists(carpeta_oc):
+         return None
+-        
+-    archivos = os.listdir(carpeta_oc)
+-    for f in archivos:
+-        if f.lower().endswith('.pdf'):
+-            # Buscar coincidencia exacta (12345.pdf) o contenida (12345 proveedor.pdf)
+-            if str(nro_oc) in f:
+-                return os.path.join(carpeta_oc, f)
++    nro = str(int(nro))
++    patron = re.compile(r"(?<!\d)0*" + nro + r"(?!\d)")
++    candidatos = [f for f in os.listdir(carpeta_oc) if f.lower().endswith(".pdf") and patron.search(f)]
++    if not candidatos:
++        return None
++    exactos = [f for f in candidatos if os.path.splitext(f)[0].strip().lstrip("0") == nro]
++    if len(exactos) == 1 or len(candidatos) == 1:
++        return os.path.join(carpeta_oc, (exactos or candidatos)[0])
++    print(f"  ⚠️ Hay {len(candidatos)} PDF para la OC {nro} ({', '.join(sorted(candidatos)[:3])}…): no se adjunta ninguno, revisalo a mano.")
+     return None
+diff --git a/Proyecto_facturas_v2/pdf_rules.py b/Proyecto_facturas_v2/pdf_rules.py
+index 8ec3d13..335b96d 100644
+--- a/Proyecto_facturas_v2/pdf_rules.py
++++ b/Proyecto_facturas_v2/pdf_rules.py
+@@ -73,7 +73,9 @@ REGLAS_EXTRACCION = {
+     "cuit_propio": "30696428898",
+     "cuit_eurosat": "33676549639",
+     "nombre_eurosat": "EUROSAT",
+-    "rx_oc": r"OC[\s:-]*(\d{2,6})",
++    # OC como palabra suelta ("OC 21029", "O.C. N° 21029", "Orden de Compra: 21029").
++    # BUG-08: antes tomaba "oc" dentro de otras palabras ("Doc: 20123456" -> OC 201234).
++    "rx_oc": r"(?:(?<![A-Za-z])O\.?\s?C\.?|Orden\s+de\s+Compras?)(?![A-Za-z])\s*(?:N(?:ro|°|º|o)?\.?\s*)?[:#\-]?\s*(\d{2,6})(?!\d)",
+ 
+     # ─── IMPORTES (MEJ-02) ───────────────────────────────────────────────────
+     # Etiqueta + hasta 25 caracteres no numéricos (":", "$", "%", espacios) +
+diff --git a/Proyecto_facturas_v2/procesador_core.py b/Proyecto_facturas_v2/procesador_core.py
+index dcc854c..5aa3666 100644
+--- a/Proyecto_facturas_v2/procesador_core.py
++++ b/Proyecto_facturas_v2/procesador_core.py
+@@ -4,6 +4,7 @@
+ # y el modo interactivo legado (iniciar_proceso_interactivo, usado desde notebooks).
+ # Este módulo NO debe importar Outlook (win32com) ni el reporter al cargarse:
+ # esos imports se hacen dentro de las funciones que los necesitan.
++import hashlib
+ import os
+ import re
+ import shutil
+@@ -17,7 +18,7 @@ except ImportError:  # versiones viejas
+ import pandas as pd
+ 
+ from config import (ARCHIVO_PROVEEDORES, CARPETA_A, CARPETA_AUTORIZACION, CARPETA_B,
+-                    CARPETA_C, MESES_ESPANOL, REPORTE_MAESTRO_HTML)
++                    CARPETA_C, CARPETA_FACTURAS_VISA, MESES_ESPANOL, REPORTE_MAESTRO_HTML)
+ from pdf_rules import REGLAS_EXTRACCION
+ from proveedor_rules import analizar_pdf_ecosan, es_factura_por_remitente
+ from proveedores import buscar_proveedor, cargar_excel_proveedores
+@@ -106,6 +107,17 @@ def carpeta_mes_desde_fecha(fecha_emision):
+     return anio_defecto, mes_defecto
+ 
+ 
++def carpeta_facturas_visa(fecha_emision, plantilla=None):
++    """
++    Carpeta de archivo de una factura VISA según el AÑO DE EMISIÓN (BUG-06).
++    La plantilla (config.CARPETA_FACTURAS_VISA) lleva "{anio}"; sin fecha legible se usa el año actual.
++    Ej: '03/01/2027' -> '...\\RESUMENES VISA\\2027\\facturas visa'.
++    """
++    plantilla = plantilla or CARPETA_FACTURAS_VISA
++    anio, _ = carpeta_mes_desde_fecha(fecha_emision)
++    return plantilla.replace("{anio}", anio)
++
++
+ def formatear_monto_prefijo(monto_val):
+     """
+     Formatea el monto total para anteponerlo al nombre del archivo de factura Visa.
+@@ -202,7 +214,10 @@ def tiene_cae(texto):
+     t = normalizar_texto(texto)
+     if re.search(r"\bc[.\s]*a[.\s]*e[.\s]*[a\s:\.\|n°º]*\n?\s*\|?\s*(\d{14,15})\b", t):
+         return True
+-    if re.search(r"\b[678]\d{13}\b", t):
++    # Número de 14 dígitos suelto (el PDF separa la etiqueta del número): solo cuenta si el
++    # documento menciona el CAE en algún lado. BUG-15: antes cualquier número así (nro. de
++    # cliente, código interno) bastaba para tomar el documento como factura.
++    if re.search(r"\b[678]\d{13}\b", t) and re.search(r"\bc[.\s]?a[.\s]?e\b|comprobante autorizado", t):
+         return True
+     return bool(re.search(r"\bcae\b\s*[:\.]?\s*\d{14}", t, re.MULTILINE))
+ 
+@@ -277,6 +292,54 @@ def _extraer_numero(texto_original):
+     return "SinNumero"
+ 
+ 
++# Letra del comprobante según el código AFIP (QR o "COD. 01" impreso)
++_LETRA_POR_TIPO_AFIP = {
++    1: "A", 2: "A", 3: "A", 201: "A", 202: "A", 203: "A",
++    6: "B", 7: "B", 8: "B", 206: "B", 207: "B", 208: "B",
++    11: "C", 12: "C", 13: "C", 211: "C", 212: "C", 213: "C",
++    51: "M", 52: "M", 53: "M",
++}
++
++
++def letra_desde_tipo_afip(tipo_cmp):
++    try:
++        return _LETRA_POR_TIPO_AFIP.get(int(tipo_cmp), "")
++    except (TypeError, ValueError):
++        return ""
++
++
++def _extraer_punto_venta(texto_original):
++    """Punto de venta como número sin ceros ('00002-00000850' -> '2'). '' si no se encuentra."""
++    m = re.search(r"\b(\d{4,5})\s*-\s*\d{8}\b", texto_original) or \
++        re.search(r"\b(\d{4,5})[A-Za-z]\d{8}\b", texto_original) or \
++        re.search(r"Punto\s*de\s*Venta\s*[:\.]?\s*(\d{1,5})\b", texto_original, re.IGNORECASE)
++    return str(int(m.group(1))) if m else ""
++
++
++def _extraer_letra(texto_original):
++    """Letra A/B/C/M del comprobante a partir del texto ('FACTURA A', 'COD. 01'). '' si no se encuentra."""
++    t = normalizar_texto(texto_original)
++    # "FACTURA A" seguido de fin de línea, "COD", "N°" o un número (no "factura a nombre de...")
++    m = re.search(r"\b(?:factura|nota\s+de\s+(?:credito|debito))\s+([abcm])\b"
++                  r"(?=[ \t]*(?:$|cod|n\s*[°º]|nro|numero|\d))", t, re.MULTILINE)
++    if m:
++        return m.group(1).upper()
++    m = re.search(r"\bcod(?:igo)?\.?\s*(?:n\s*[°º]?)?\s*[:\.]?\s*0*(\d{1,3})\b", t)
++    return letra_desde_tipo_afip(m.group(1)) if m else ""
++
++
++def huella_archivo(ruta):
++    """SHA-256 del archivo: detecta el mismo PDF reenviado aunque cambie el nombre o falle la lectura."""
++    try:
++        h = hashlib.sha256()
++        with open(ruta, "rb") as f:
++            for bloque in iter(lambda: f.read(1 << 20), b""):
++                h.update(bloque)
++        return h.hexdigest()
++    except OSError:
++        return ""
++
++
+ def _extraer_razon_social(texto_original):
+     razon_social = ""
+     # Primera línea con forma societaria que no sea la empresa propia / Eurosat (clientes)
+@@ -412,6 +475,11 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
+             tipo = "FC"
+ 
+         nro = qr["numero"] if qr and qr.get("numero") else _extraer_numero(texto_original)
++        if qr and qr.get("numero"):
++            punto_venta = str(int(qr["punto_venta"])) if str(qr.get("punto_venta", "")).isdigit() else ""
++            letra = letra_desde_tipo_afip(qr.get("tipo_cmp"))
++        else:
++            punto_venta, letra = _extraer_punto_venta(texto_original), _extraer_letra(texto_original)
+         razon_social = _extraer_razon_social(texto_original)
+ 
+         # ─── CUIT DEL PROVEEDOR ───────────────────────────────────────────
+@@ -454,6 +522,8 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
+         datos = {
+             "tipo": tipo,
+             "numero": nro,
++            "punto_venta": punto_venta,
++            "letra": letra,
+             "razon_social": razon_social,
+             "cuit": cuit_proveedor,
+             "fecha_emision": fecha_emision_str,
+@@ -463,6 +533,7 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
+             "items": extraer_items(texto_original),
+             "qr_afip": bool(qr),
+             "cae": qr.get("cae", "") if qr else "",
++            "cuit_receptor": qr.get("cuit_receptor", "") if qr else "",
+         }
+         datos.update(importes)
+         return True, datos
+diff --git a/Proyecto_facturas_v2/proveedores.py b/Proyecto_facturas_v2/proveedores.py
+index 9265277..6f32d9f 100644
+--- a/Proyecto_facturas_v2/proveedores.py
++++ b/Proyecto_facturas_v2/proveedores.py
+@@ -69,6 +69,32 @@ def cargar_sectores(forzar_reload=False):
+         _cache_sectores = {}
+         return _cache_sectores
+ 
++_MIN_PARCIAL = 6   # largo mínimo (sin espacios ni forma societaria) para aceptar una coincidencia parcial
++
++
++def _buscar_por_razon(razon, base_proveedores):
++    """
++    CUIT del proveedor cuyo nombre coincide con la razón social leída:
++    1) mismo nombre normalizado (sin signos ni forma societaria: 'ECOSAN S. A.' = 'Ecosan SA');
++    2) si no, una sola coincidencia parcial de al menos _MIN_PARCIAL letras. Si hay varias, ninguna.
++    """
++    from reporter import clave_razon  # import tardío: reporter es pesado
++    buscada = clave_razon(razon)
++    if len(buscada) < 3:
++        return None
++    parciales = []
++    for cuit_key, datos in base_proveedores.items():
++        nombre = clave_razon(datos['nombre'])
++        if not nombre:
++            continue
++        if nombre == buscada:
++            return cuit_key
++        corto, largo = sorted((nombre, buscada), key=len)
++        if len(corto) >= _MIN_PARCIAL and corto in largo:
++            parciales.append(cuit_key)
++    return parciales[0] if len(parciales) == 1 else None
++
++
+ def buscar_proveedor(cuit_pdf, razon_social_pdf, base_proveedores):
+     cuit_limpio = "".join(filter(str.isdigit, str(cuit_pdf)))
+     
+@@ -80,18 +106,18 @@ def buscar_proveedor(cuit_pdf, razon_social_pdf, base_proveedores):
+         sector = sectores_dict.get(cuit_limpio, "")
+         return datos['nombre'], sector, datos['es_lista_negra']
+         
+-    # 2. Búsqueda por Razón Social
++    # 2. Búsqueda por Razón Social (BUG-14: antes bastaba con que una contuviera a la otra,
++    #    y "SA" o "X" se asignaban al primer proveedor que tuviera esas letras)
+     razon_limpia = str(razon_social_pdf).strip().upper()
+-    if razon_limpia:
+-        for cuit_key, datos in base_proveedores.items():
+-            nombre_oficial = datos['nombre']
+-            if nombre_oficial in razon_limpia or razon_limpia in nombre_oficial:
+-                sectores_dict = cargar_sectores()
+-                sector = sectores_dict.get(cuit_key, "")
+-                return nombre_oficial, sector, datos['es_lista_negra']
++    cuit_key = _buscar_por_razon(razon_limpia, base_proveedores) if razon_limpia else None
++    if cuit_key:
++        datos = base_proveedores[cuit_key]
++        sector = cargar_sectores().get(cuit_key, "")
++        return datos['nombre'], sector, datos['es_lista_negra']
+                 
+     # 3. Emergencia / Proveedor Nuevo
+-    if razon_limpia and razon_limpia not in ["PROVEEDOR_DESCONOCIDO", "DESCONOCIDO", "NO FACTURA", "NAN"]:
++    from reporter import clave_razon
++    if len(clave_razon(razon_limpia)) >= 3 and razon_limpia not in ["PROVEEDOR_DESCONOCIDO", "DESCONOCIDO", "NO FACTURA", "NAN"]:
+         if "TELCOM VENTURES" not in razon_limpia and "EUROSAT" not in razon_limpia:
+             return razon_limpia, "", False
+ 
+diff --git a/Proyecto_facturas_v2/reporter.py b/Proyecto_facturas_v2/reporter.py
+index ab745fc..9a44325 100644
+--- a/Proyecto_facturas_v2/reporter.py
++++ b/Proyecto_facturas_v2/reporter.py
+@@ -12,7 +12,9 @@ import io
+ import json
+ import os
+ import re
++import shutil
+ import sys
++import unicodedata
+ from datetime import datetime
+ from pathlib import Path
+ 
+@@ -22,7 +24,7 @@ from config import (CACHE_DATOS_PDF, CACHE_PAGADAS_PATH, CACHE_PAGADAS_TTL_HORAS
+                     CARPETA_AUTORIZACION, CARPETA_C, CARPETAS_ETAPAS,
+                     REPORTE_DETALLADO_HTML, REPORTE_MAESTRO_HTML, REPORTE_MAX_LECTURAS_PDF,
+                     REPORTE_SECTORES_HTML)
+-from estado import cargar_json, cargar_registro, guardar_json
++from estado import bloqueo, cargar_json, cargar_registro, guardar_json
+ 
+ HTML_SALIDA = REPORTE_MAESTRO_HTML  # alias histórico
+ 
+@@ -57,13 +59,19 @@ def _limpiar_numero(valor):
+     return s
+ 
+ 
+-def leer_tabla_html(ruta_html):
++class ErrorLecturaReporte(Exception):
++    """El reporte existe pero no se pudo leer: NO hay que reescribirlo (se perdería el histórico)."""
++
++
++def leer_tabla_html(ruta_html, estricto=False):
+     """
+     Lee la tabla de un reporte generado por este módulo, SIN corromper datos:
+     - todo como texto (pandas convertía "47336" en 47336.0 y rompía la detección de duplicados),
+     - sin separador de miles (evita que "10.000,00" se interprete como número),
+     - descarta la fila de filtros del encabezado (que volvía como una fila vacía).
+     Devuelve un DataFrame vacío si el archivo no existe o no se puede leer.
++    Con estricto=True, si el archivo EXISTE pero falla la lectura lanza ErrorLecturaReporte
++    (BUG-09: antes devolvía vacío y el reporte se reescribía sin el histórico).
+     """
+     if not ruta_html or not os.path.exists(ruta_html):
+         return pd.DataFrame()
+@@ -73,9 +81,13 @@ def leer_tabla_html(ruta_html):
+         tablas = pd.read_html(io.StringIO(contenido), thousands=None, keep_default_na=False,
+                               converters={c: str for c in _COLS_TEXTO})
+     except Exception as e:
++        if estricto:
++            raise ErrorLecturaReporte(f"No se pudo leer {ruta_html}: {e}") from e
+         print(f"⚠️ No se pudo leer el reporte {os.path.basename(ruta_html)}: {e}")
+         return pd.DataFrame()
+     if not tablas:
++        if estricto:
++            raise ErrorLecturaReporte(f"{ruta_html} no tiene ninguna tabla")
+         return pd.DataFrame()
+ 
+     df = tablas[0]
+@@ -104,7 +116,8 @@ def leer_tabla_html(ruta_html):
+ 
+ def _razon_sin_prefijos(razon):
+     s = str(razon).strip().upper()
+-    s = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+)?(?:\([^)]+\)\s*)+', '', s).strip()
++    # Prefijos en cualquier orden y repetidos: "$12 (VISA CORPO) $12 (VISA CORPO) (MES) ..."
++    s = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+|\([^)]+\)\s*)+', '', s).strip()
+     return s
+ 
+ 
+@@ -130,6 +143,118 @@ def es_factura_duplicada(razon, nro, historial):
+     return False
+ 
+ 
++# ─── DUPLICADOS CON CLAVE CANÓNICA (BUG-10, SDD v4 §12.4) ────────────────────
++# Un comprobante se identifica por CUIT + tipo (FC/NC/ND) + letra + punto de venta + número.
++# Las fuentes viejas (Reporte Maestro, carpetas pagadas) no tienen CUIT ni punto de venta:
++# ahí se compara la razón social completa (no "contiene") junto con el tipo y el número.
++_RX_FORMA_SOCIETARIA = re.compile(
++    r"\s+(?:S ?A ?C ?I ?F ?I ?A|S ?A ?C ?I ?F|S ?A ?I ?C|S ?A ?C ?I|S ?R ?L|S ?A ?S|S ?A ?U|S ?C ?A|S ?H|S ?A)$")
++
++
++def clave_razon(razon):
++    """
++    Razón social comparable: sin prefijos, acentos, signos ni forma societaria.
++    'ECOSAN S. A.', 'Ecosan S.A.' -> 'ECOSAN'; 'MUNRED SRL' y 'MUNRED' -> 'MUNRED'.
++    """
++    s = unicodedata.normalize("NFKD", _razon_sin_prefijos(razon))
++    s = "".join(c for c in s if not unicodedata.combining(c)).upper()
++    s = re.sub(r"\s+", " ", re.sub(r"[.,]", "", s)).strip()
++    s = _RX_FORMA_SOCIETARIA.sub("", s)
++    return re.sub(r"[^A-Z0-9]", "", s)
++
++
++def _comprobante(rs="", nro="", tipo="", cuit="", pv="", letra="", sha256="", origen=""):
++    return {
++        "rs": clave_razon(rs),
++        "nro": _limpiar_numero(nro),
++        "tipo": str(tipo or "").strip().upper(),
++        "cuit": "".join(ch for ch in str(cuit or "") if ch.isdigit()),
++        "pv": _limpiar_numero(pv),
++        "letra": str(letra or "").strip().upper(),
++        "sha256": str(sha256 or "").strip().lower(),
++        "origen": origen,
++    }
++
++
++def proveedores_con_tarjeta():
++    """
++    Historial de pagos con tarjeta por proveedor, a partir de registro_facturas.json:
++    {cuit o clave_razon: (facturas_visa, facturas_totales)}. Lo usa el Paso 1 (ADR-0014, BUG-13).
++    """
++    conteo = {}
++    for nombre, d in (cargar_registro() or {}).items():
++        if not isinstance(d, dict):
++            continue
++        es_visa = "(VISA CORPO)" in str(nombre).upper()
++        for clave in {"".join(ch for ch in str(d.get("cuit") or "") if ch.isdigit()),
++                      clave_razon(d.get("razon_social") or "")} - {""}:
++            visa, total = conteo.get(clave, (0, 0))
++            conteo[clave] = (visa + es_visa, total + 1)
++    return conteo
++
++
++def _compatibles(a, b):
++    """Campos opcionales: si los dos lo tienen, tienen que coincidir."""
++    return not (a and b and a != b)
++
++
++def obtener_indice_duplicados(ruta_html):
++    """Comprobantes ya registrados (Reporte Maestro, registro local y carpetas pagadas) para buscar_duplicado()."""
++    indice = []
++    df = leer_tabla_html(ruta_html)
++    if not df.empty and "Razón Social" in df.columns and "Nro Comprobante" in df.columns:
++        tipos = df["Tipo"] if "Tipo" in df.columns else [""] * len(df)
++        for rs, nro, tipo in zip(df["Razón Social"], df["Nro Comprobante"], tipos):
++            indice.append(_comprobante(rs, nro, tipo, origen="Reporte Maestro"))
++    for nombre, d in (cargar_registro() or {}).items():
++        if isinstance(d, dict):
++            info = parsear_nombre_aprobado(nombre)
++            indice.append(_comprobante(d.get("razon_social") or info["Razón Social"],
++                                       d.get("numero") or info["Nro Comprobante"],
++                                       d.get("tipo") or info["Tipo"], d.get("cuit"), d.get("punto_venta"),
++                                       d.get("letra"), d.get("sha256"), origen=f"registro ({nombre})"))
++    for e in sincronizar_cache_pagadas(forzar=False).values():
++        indice.append(_comprobante(e.get("Razón Social"), e.get("Nro Comprobante"), e.get("Tipo"),
++                                   origen=f"{e.get('Etapa Contable', 'archivada')} ({e.get('Archivo', '')})"))
++    return [c for c in indice if (c["nro"] and c["nro"] != "SinNumero") or c["sha256"]]
++
++
++def clasificar_duplicado(comprobante, indice):
++    """
++    Compara un comprobante contra el índice. Devuelve (nivel, origen):
++      ("seguro", ...)  mismo archivo (SHA-256), o mismo número, tipo, letra y punto de venta
++                       (cuando los dos lados los tienen) y además mismo CUIT o misma razón social.
++      ("posible", ...) mismo número y razón social parecida (una contiene a la otra, en nombres
++                       cargados a mano) o mismo emisor con otro tipo de comprobante: para revisar.
++      (None, None)     no aparece.
++    comprobante: dict con rs, nro, tipo, cuit, pv, letra, sha256 (ver _comprobante()).
++    """
++    c = comprobante if "origen" in comprobante else _comprobante(**comprobante)
++    posible = None
++    for h in indice:
++        if c["sha256"] and c["sha256"] == h["sha256"]:
++            return "seguro", f"mismo archivo ya procesado: {h['origen']}"
++        if not c["nro"] or c["nro"] == "SinNumero" or c["nro"] != h["nro"]:
++            continue
++        if not (_compatibles(c["letra"], h["letra"]) and _compatibles(c["pv"], h["pv"])):
++            continue
++        mismo_tipo = (c["tipo"] or "FC") == (h["tipo"] or "FC")
++        mismo_emisor = bool(c["cuit"] and c["cuit"] == h["cuit"]) or (len(c["rs"]) >= 3 and c["rs"] == h["rs"])
++        corto, largo = sorted((c["rs"], h["rs"]), key=len)
++        razon_parecida = len(corto) >= 5 and corto in largo
++        if mismo_emisor and mismo_tipo:
++            return "seguro", h["origen"]
++        if posible is None and (mismo_emisor or razon_parecida):
++            posible = h["origen"] if mismo_tipo else f"{h['origen']} (tipo {h['tipo'] or 'FC'})"
++    return ("posible", posible) if posible else (None, None)
++
++
++def buscar_duplicado(comprobante, indice):
++    """Origen del duplicado SEGURO (ver clasificar_duplicado) o None."""
++    nivel, origen = clasificar_duplicado(comprobante, indice)
++    return origen if nivel == "seguro" else None
++
++
+ def _es_archivo_legajo_no_factura(nombre_archivo):
+     fl = nombre_archivo.lower()
+     if fl.startswith("cheque") or fl.endswith("ret.pdf") or " ret (" in fl or " ret." in fl:
+@@ -345,7 +470,7 @@ def parsear_nombre_aprobado(nombre_archivo):
+         partes = re.split(r'\b' + tipo_raw + r'\b', nombre_sin_ext, flags=re.IGNORECASE, maxsplit=1)
+ 
+         izquierda = partes[0].strip()
+-        rs_limpia = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+)?(?:\([^)]+\)\s*)+', '', izquierda).strip()
++        rs_limpia = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+|\([^)]+\)\s*)+', '', izquierda).strip()
+         if rs_limpia:
+             razon_social = rs_limpia
+ 
+@@ -446,9 +571,11 @@ def _fusionar(df_lista):
+     df["Nro Comprobante"] = df["Nro Comprobante"].map(_limpiar_numero).replace("", "SinNumero")
+     df["_k_rs"] = df["Razón Social"].str.strip().str.upper()
+     df["_k_nro"] = df["Nro Comprobante"].str.strip()
++    # BUG-10: el tipo también es parte de la clave (una NC y una FC con el mismo número son dos filas)
++    df["_k_tipo"] = df["Tipo"].str.strip().str.upper().replace("", "FC")
+     df = df.replace("", pd.NA)
+-    df = df.groupby(["_k_rs", "_k_nro"], sort=False, as_index=False).last()
+-    return df.drop(columns=["_k_rs", "_k_nro"]).fillna("")
++    df = df.groupby(["_k_rs", "_k_tipo", "_k_nro"], sort=False, as_index=False).last()
++    return df.drop(columns=["_k_rs", "_k_tipo", "_k_nro"]).fillna("")
+ 
+ 
+ # ─── REPORTE MAESTRO ─────────────────────────────────────────────────────────
+@@ -554,8 +681,15 @@ def generar_reporte_html(datos_nuevos=None, ruta_html=None, con_sectores=True):
+     ruta_html = ruta_html or REPORTE_MAESTRO_HTML
+     lector = LectorDatosFactura()
+     estados_por_archivo, estados_por_datos = obtener_estados_autorizacion()
+-    indice_archivadas = sincronizar_cache_pagadas(forzar=True)
+-    df_hist = leer_tabla_html(ruta_html)
++    try:
++        df_hist = leer_tabla_html(ruta_html, estricto=True)
++    except ErrorLecturaReporte as e:
++        print(f"❌ {e}. No se regenera el Reporte Maestro para no perder el histórico: "
++              f"cerralo si está abierto y volvé a correr (copia previa: {os.path.basename(ruta_html)}.bak).")
++        return None
++    # BUG-20: respeta el TTL del índice (CACHE_PAGADAS_TTL_HORAS). La etapa de cada factura igual se
++    # actualiza en cada corrida con _buscar_etapas(); antes se recorría la red dos veces.
++    indice_archivadas = sincronizar_cache_pagadas(forzar=False)
+     df_archivadas = _filas_desde_archivadas(indice_archivadas, df_hist)
+ 
+     df_tracked = _fusionar([df_archivadas, df_hist, _escanear_compras(), _filas_desde_datos_nuevos(datos_nuevos)])
+@@ -664,14 +798,14 @@ def generar_reportes_sector(lector=None):
+         df_sec = pd.DataFrame(registros)
+         if df_sec.empty:
+             continue
+-        df_sec = _ordenar_por_fecha(df_sec.drop_duplicates(subset=["Razón Social", "Nro Comprobante"], keep="last"))
++        df_sec = _ordenar_por_fecha(df_sec.drop_duplicates(subset=["Razón Social", "Tipo", "Nro Comprobante"], keep="last"))
+         _escribir_html(df_sec, os.path.join(dir_sector, "Reporte.html"), f"Reporte de Facturas - {sec}", es_sector=True)
+         todos.extend(registros)
+ 
+     df_consolidado = pd.DataFrame(todos)
+     if not df_consolidado.empty:
+         df_consolidado = _ordenar_por_fecha(
+-            df_consolidado.drop_duplicates(subset=["Razón Social", "Nro Comprobante"], keep="last"))
++            df_consolidado.drop_duplicates(subset=["Razón Social", "Tipo", "Nro Comprobante"], keep="last"))
+         _escribir_html(df_consolidado, REPORTE_SECTORES_HTML, "Reporte Consolidado por Sector", es_sector=True)
+     if propio:
+         lector.guardar()
+@@ -823,6 +957,11 @@ def _escribir_html(df_final, ruta_html, titulo, es_sector=False):
+         tmp = ruta_html + ".tmp"
+         with open(tmp, "w", encoding="utf-8") as f:
+             f.write(contenido)
++        if os.path.exists(ruta_html):
++            try:
++                shutil.copy2(ruta_html, ruta_html + ".bak")  # BUG-09: copia de la versión anterior
++            except OSError as e:
++                print(f"⚠️ No se pudo guardar la copia previa de {os.path.basename(ruta_html)}: {e}")
+         os.replace(tmp, ruta_html)
+         print(f"Reporte actualizado con exito en: {ruta_html} (Total registros: {len(df_final)})")
+     except Exception as e:
+@@ -838,7 +977,14 @@ def agregar_al_reporte_maestro(datos_nuevos, ruta_html=None):
+     """
+     ruta_html = ruta_html or REPORTE_MAESTRO_HTML
+     df_nuevos = _filas_desde_datos_nuevos(datos_nuevos)
+-    df = _fusionar([leer_tabla_html(ruta_html), df_nuevos])
++    try:
++        df_hist = leer_tabla_html(ruta_html, estricto=True)
++    except ErrorLecturaReporte as e:
++        # Las facturas ya quedaron en registro_facturas.json y en \Compras: la próxima
++        # regeneración completa las suma al maestro.
++        print(f"❌ {e}. No se actualiza el Reporte Maestro para no perder el histórico.")
++        return None
++    df = _fusionar([df_hist, df_nuevos])
+     for col, defecto in (("Estado", "PENDIENTE"), ("Etapa Contable", "ENTRADA")):
+         df[col] = df[col].replace("", defecto)
+     df = _ordenar_por_fecha(df)
+@@ -1042,11 +1188,21 @@ def generar_reporte_oc_antina():
+         print(f"⚠️ Error actualizando Reporte de OC Antina: {e}")
+ 
+ 
++def carpeta_bloqueo_reportes():
++    """El bloqueo de reportes vive junto al Reporte Maestro (en la red): así vale entre PCs."""
++    return os.path.dirname(REPORTE_MAESTRO_HTML) or None
++
++
+ def generar_todos_los_reportes(incluir_oc=True):
+-    generar_reporte_html()
+-    generar_reporte_detallado()
+-    if incluir_oc:
+-        generar_reporte_oc_antina()
++    # BUG-17: el monitor, la tarea programada y el Paso 2 reescribían los mismos reportes a la vez
++    with bloqueo("reportes", carpeta_bloqueo_reportes()) as ok:
++        if not ok:
++            print("Se omite esta regeneración: otro proceso está actualizando los reportes.")
++            return
++        generar_reporte_html()
++        generar_reporte_detallado()
++        if incluir_oc:
++            generar_reporte_oc_antina()
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/Proyecto_facturas_v2/requirements.txt b/Proyecto_facturas_v2/requirements.txt
+index c7776b9..52bc25b 100644
+--- a/Proyecto_facturas_v2/requirements.txt
++++ b/Proyecto_facturas_v2/requirements.txt
+@@ -8,6 +8,9 @@ pymupdf>=1.24.0          # fitz: texto, render de páginas, fusión de PDFs
+ # QR AFIP (MEJ-01) — sin DLLs externas, wheels para Windows
+ zxing-cpp>=2.2.0
+ 
++# Conciliación VISA (conciliacion_visa.py): lectura de resúmenes bancarios en PDF
++pdfplumber>=0.11.0
++
+ # Datos
+ pandas>=2.2.0            # Excel de proveedores / OCs, reportes
+ openpyxl>=3.1.0          # motor .xlsx
+diff --git a/Proyecto_facturas_v2/tests/_entorno.py b/Proyecto_facturas_v2/tests/_entorno.py
+index 804f46b..71025ca 100644
+--- a/Proyecto_facturas_v2/tests/_entorno.py
++++ b/Proyecto_facturas_v2/tests/_entorno.py
+@@ -16,7 +16,7 @@ RUTAS = {
+     "CARPETA_AUTORIZACION": os.path.join(BASE, "AUTORIZACION DE FACTURAS"),
+     "CARPETA_OC": os.path.join(BASE, "OC TELCOM"),
+     "CARPETA_RESUMENES_VISA": os.path.join(BASE, "RESUMENES VISA"),
+-    "CARPETA_FACTURAS_VISA": os.path.join(BASE, "RESUMENES VISA", "2026", "facturas visa"),
++    "CARPETA_FACTURAS_VISA": os.path.join(BASE, "RESUMENES VISA", "{anio}", "facturas visa"),
+     "ARCHIVO_PROVEEDORES": os.path.join(BASE, "data", "no_existe.xls"),
+     "ARCHIVO_SECTORES": os.path.join(BASE, "data", "no_existe.xlsx"),
+     "OC_DB_PATH": os.path.join(BASE, "data", "no_existe_oc.xls"),
+@@ -37,7 +37,7 @@ _DERIVADAS = {
+ }
+ 
+ for clave, ruta in RUTAS.items():
+-    if clave.startswith("CARPETA") or clave == "LOGS_DIR":
++    if (clave.startswith("CARPETA") or clave == "LOGS_DIR") and "{anio}" not in ruta:
+         os.makedirs(ruta, exist_ok=True)
+ os.makedirs(os.path.join(BASE, "estado"), exist_ok=True)
+ 
+diff --git a/Proyecto_facturas_v2/tests/test_conciliacion_visa.py b/Proyecto_facturas_v2/tests/test_conciliacion_visa.py
+index 5c9b2ac..336702f 100644
+--- a/Proyecto_facturas_v2/tests/test_conciliacion_visa.py
++++ b/Proyecto_facturas_v2/tests/test_conciliacion_visa.py
+@@ -23,6 +23,26 @@ class TestConciliacionVisa(unittest.TestCase):
+         self.assertEqual(normalizar_importe("$ 47.607,12"), 47607.12)
+         self.assertIsNone(normalizar_importe(""))
+         self.assertIsNone(normalizar_importe(None))
++        # BUG-19: signo y punto de miles
++        self.assertEqual(normalizar_importe("1.425"), 1425.0)
++        self.assertEqual(normalizar_importe("-1.425,50"), -1425.50)
++        self.assertEqual(normalizar_importe("1.425,50-"), -1425.50)
++
++    def test_bug19_no_concilia_usd_con_pesos(self):
++        movs = [{"Referencia": "GITHUB INC", "Pesos": None, "Dolares": 50.0, "PROVEEDOR": "", "matched": False}]
++        facs = [{"inv_num": "1", "amount": 50.0, "moneda": "ARS", "proveedor": "GITHUB", "matched": False}]
++        conciliar_movimientos(movs, facs)
++        self.assertFalse(movs[0]["matched"])
++        facs[0]["moneda"] = "USD"
++        conciliar_movimientos(movs, facs)
++        self.assertTrue(movs[0]["matched"])
++        # Alias corto como palabra suelta: "ADT" no debe aparecer dentro de otra palabra
++        movs = [{"Referencia": "LADTEC SRL", "Pesos": 100.0, "Dolares": None, "PROVEEDOR": "", "matched": False},
++                {"Referencia": "OTRO", "Pesos": 100.0, "Dolares": None, "PROVEEDOR": "", "matched": False}]
++        facs = [{"inv_num": "2", "amount": 100.0, "moneda": "ARS", "proveedor": "ADT", "matched": False},
++                {"inv_num": "3", "amount": 100.0, "moneda": "ARS", "proveedor": "ADT", "matched": False}]
++        conciliar_movimientos(movs, facs)
++        self.assertFalse(movs[0]["matched"])
+ 
+     def test_conciliar_movimientos(self):
+         movimientos = [
+diff --git a/Proyecto_facturas_v2/tests/test_sistema.py b/Proyecto_facturas_v2/tests/test_sistema.py
+index 1146dad..855efd8 100644
+--- a/Proyecto_facturas_v2/tests/test_sistema.py
++++ b/Proyecto_facturas_v2/tests/test_sistema.py
+@@ -6,6 +6,7 @@ import glob
+ import importlib
+ import json
+ import os
++import re
+ import shutil
+ import sys
+ import unittest
+@@ -386,10 +387,272 @@ class TestVarios(unittest.TestCase):
+         aut_sec = os.path.join(config.CARPETA_AUTORIZACION, "ADM")
+         self.assertFalse(os.path.exists(os.path.join(aut_sec, nom_fc)))
+ 
+-        # Debe estar en RESUMENES VISA / 2026 / facturas visa
+-        sub_visa = config.CARPETA_FACTURAS_VISA
++        # Debe estar en RESUMENES VISA / 2026 / facturas visa (año de la fecha de emisión)
++        sub_visa = pc.carpeta_facturas_visa("18/09/2026")
++        self.assertTrue(sub_visa.endswith(os.path.join("2026", "facturas visa")))
+         self.assertTrue(os.path.exists(os.path.join(sub_visa, nom_fc)))
+ 
++    def test_bug08_oc_solo_como_palabra_y_pdf_exacto(self):
++        import oc_manager
++        rx = pc.REGLAS_EXTRACCION["rx_oc"]
++        def oc(t):
++            m = re.search(rx, t, re.IGNORECASE)
++            return m.group(1) if m else None
++        # Antes: "Doc"/"Proc" se leían como OC
++        self.assertIsNone(oc("Tipo Doc: 20123456"))
++        self.assertIsNone(oc("Doc 4521"))
++        self.assertIsNone(oc("Proc 2024 servicio"))
++        self.assertEqual(oc("OC 21029"), "21029")
++        self.assertEqual(oc("Soporte 6hs - OC N° 21026"), "21026")
++        self.assertEqual(oc("ORDEN DE COMPRA\n        21080"), "21080")
++        self.assertEqual(oc("Orden de compra: 20865"), "20865")
++        # El PDF de la OC se busca por número completo
++        for f in ("21029 ERICNET.pdf", "5210.pdf"):
++            crear_pdf(os.path.join(config.CARPETA_OC, f), ["OC"])
++        self.assertIsNone(oc_manager.buscar_pdf_oc("210"))
++        self.assertEqual(os.path.basename(oc_manager.buscar_pdf_oc("21029")), "21029 ERICNET.pdf")
++        self.assertEqual(os.path.basename(oc_manager.buscar_pdf_oc("5210")), "5210.pdf")
++        # Dos candidatos ambiguos: no adjunta ninguno
++        crear_pdf(os.path.join(config.CARPETA_OC, "OC 21029 reemplazo.pdf"), ["OC"])
++        self.assertIsNone(oc_manager.buscar_pdf_oc("21029"))
++
++    def test_bug09_maestro_ilegible_no_pierde_historial(self):
++        ruta = os.path.join(_entorno.BASE, "maestro_roto.html")
++        contenido = "<html><body>tabla a medio escribir"
++        with open(ruta, "w", encoding="utf-8") as f:
++            f.write(contenido)
++        with self.assertRaises(reporter.ErrorLecturaReporte):
++            reporter.leer_tabla_html(ruta, estricto=True)
++        self.assertIsNone(reporter.agregar_al_reporte_maestro(
++            [{"Razón Social": "NUEVO SA", "Nro Comprobante": "1"}], ruta_html=ruta))
++        self.assertIsNone(reporter.generar_reporte_html(ruta_html=ruta, con_sectores=False))
++        with open(ruta, encoding="utf-8") as f:
++            self.assertEqual(f.read(), contenido)   # no se reescribió
++        # Una escritura normal deja copia de la versión anterior
++        ok = os.path.join(_entorno.BASE, "maestro_ok.html")
++        reporter.agregar_al_reporte_maestro([{"Razón Social": "A SA", "Nro Comprobante": "1"}], ruta_html=ok)
++        reporter.agregar_al_reporte_maestro([{"Razón Social": "B SA", "Nro Comprobante": "2"}], ruta_html=ok)
++        self.assertTrue(os.path.exists(ok + ".bak"))
++        self.assertEqual(len(reporter.leer_tabla_html(ok)), 2)
++
++    def test_bug10_duplicados_con_clave_canonica(self):
++        c = reporter._comprobante
++        indice = [
++            c("SWISS MEDICAL S A", "906627", "FC", "30654855168", "1020", "A", origen="FC Swiss"),
++            c("IBM", "100", "FC", origen="IBM viejo"),
++            c("PROVEEDOR X SA", "150", "FC", "30711111118", "2", "A", origen="PV 2"),
++            c("(PRIORIDAD) (USD) MUNRED", "4193", "FC", origen="pagada"),
++            c("OTRO SA", "1", "FC", sha256="abc123", origen="archivo"),
++        ]
++        dup = lambda **k: reporter.buscar_duplicado({"rs": "", "nro": "", "tipo": "FC", "cuit": "", "pv": "",
++                                                     "letra": "", "sha256": "", **k}, indice)
++        # Antes eran falsos duplicados
++        self.assertIsNone(dup(rs="SWISS MEDICAL S A", nro="906627", tipo="NC", cuit="30654855168", pv="1020"))
++        self.assertIsNone(dup(rs="IBM ARGENTINA SA", nro="100"))
++        self.assertIsNone(dup(rs="PROVEEDOR X SA", nro="150", cuit="30711111118", pv="5", letra="A"))
++        self.assertIsNone(dup(rs="PROVEEDOR X SA", nro="150", cuit="30711111118", pv="2", letra="B"))
++        # Duplicados reales
++        self.assertEqual(dup(rs="Swiss Medical S.A.", nro="00906627", cuit="30654855168", pv="1020", letra="A"), "FC Swiss")
++        self.assertEqual(dup(rs="PROV X CON OTRO NOMBRE", nro="150", cuit="30711111118"), "PV 2")
++        self.assertEqual(dup(rs="MUNRED SRL", nro="4193"), "pagada")
++        self.assertIn("mismo archivo", dup(rs="CUALQUIERA", nro="", sha256="ABC123"))
++        # Nombre cargado a mano con palabras de más, u otro tipo del mismo emisor: a revisión
++        indice.append(c("INTERNATIONAL HEALTH SERVICES ARGENTINA SA RECIBO POR", "24316", "FC", origen="a mano"))
++        self.assertEqual(reporter.clasificar_duplicado(
++            c("INTERNATIONAL HEALTH SERVICES ARGENTINA SA", "24316", "FC"), indice), ("posible", "a mano"))
++        nivel, _ = reporter.clasificar_duplicado(
++            c("SWISS MEDICAL S A", "906627", "NC", "30654855168", "1020", "A"), indice)
++        self.assertEqual(nivel, "posible")
++
++        # El reporte no junta una FC y una NC con el mismo número
++        df = reporter._fusionar([pd.DataFrame([
++            {"Razón Social": "SWISS MEDICAL S A", "Tipo": "FC", "Nro Comprobante": "906627"},
++            {"Razón Social": "SWISS MEDICAL S A", "Tipo": "NC", "Nro Comprobante": "906627"}])])
++        self.assertEqual(len(df), 2)
++
++    def test_bug10_paso1_mismo_pdf_renombrado_es_duplicado(self):
++        for f in glob.glob(os.path.join(config.CARPETA_A, "*")):
++            if os.path.isfile(f):
++                os.remove(f)
++        estado.guardar_json(config.REGISTRO_FACTURAS, {})
++        texto = TEXTO_FACTURA.replace("0003-00012345", "0003-00077777")
++        crear_pdf(os.path.join(config.CARPETA_A, "original.pdf"), [texto])
++        shutil.copy2(os.path.join(config.CARPETA_A, "original.pdf"), os.path.join(config.CARPETA_A, "reenviado.pdf"))
++        # misma numeración pero otro punto de venta: NO es duplicado
++        crear_pdf(os.path.join(config.CARPETA_A, "otro_pv.pdf"), [TEXTO_FACTURA.replace("0003-00012345", "0004-00077777")])
++        paso1.generar_excel_lote()
++        filas = {r["Archivo_Original"]: r for _, r in pd.read_excel(paso1.EXCEL_VALIDACION, dtype=str).iterrows()}
++        self.assertEqual(filas["original.pdf"]["Acción"], "APROBAR")
++        self.assertEqual(filas["original.pdf"]["Punto_Venta"], "3")
++        self.assertEqual(filas["reenviado.pdf"]["Acción"], "RECHAZAR")
++        self.assertEqual(filas["otro_pv.pdf"]["Acción"], "APROBAR")
++        for f in ("original.pdf", "reenviado.pdf", "otro_pv.pdf"):
++            os.remove(os.path.join(config.CARPETA_A, f))
++
++    def _fila_aprobar(self, archivo, nro, **extra):
++        fila = {"Archivo_Original": archivo, "Empresa": "TELCOM VENTURES", "Razón_Social": "PROVEEDOR EJEMPLO SRL",
++                "Sector": "ADM", "Tipo": "FC", "Nro_Comprobante": nro, "Fecha_Emision": "10/10/2026",
++                "Total": "100.00", "Tarjeta": "NO", "Autorizar_Directo": "NO", "Acción": "APROBAR",
++                "Nombre_Propuesto": f"(OCTUBRE) PROVEEDOR EJEMPLO SRL FC {nro} ADM"}
++        fila.update(extra)
++        return fila
++
++    def test_bug11_archivado_fallido_no_deja_copia_en_compras(self):
++        crear_pdf(os.path.join(config.CARPETA_A, "bloqueado.pdf"), [TEXTO_FACTURA])
++        pd.DataFrame([self._fila_aprobar("bloqueado.pdf", "551100")]).to_excel(paso2.EXCEL_VALIDACION, index=False)
++        original = paso2.mover_archivo_seguro
++        paso2.mover_archivo_seguro = lambda o, d: (False, "bloqueado por otro programa")
++        try:
++            paso2.procesar_excel_lote()
++        finally:
++            paso2.mover_archivo_seguro = original
++        self.assertFalse([f for f in os.listdir(config.CARPETA_COMPRAS) if "551100" in f])
++        self.assertTrue(os.path.exists(os.path.join(config.CARPETA_A, "bloqueado.pdf")))
++        os.remove(os.path.join(config.CARPETA_A, "bloqueado.pdf"))
++        if os.path.exists(paso2.EXCEL_VALIDACION):
++            os.remove(paso2.EXCEL_VALIDACION)
++
++    def test_bug12_paso2_registra_consumo_de_oc(self):
++        crear_pdf(os.path.join(config.CARPETA_OC, "31555.pdf"), ["ORDEN DE COMPRA 31555"])
++        crear_pdf(os.path.join(config.CARPETA_A, "con_oc.pdf"), [TEXTO_FACTURA])
++        pd.DataFrame([self._fila_aprobar("con_oc.pdf", "551200", OC_Detectada="31555")]).to_excel(
++            paso2.EXCEL_VALIDACION, index=False)
++        paso2.procesar_excel_lote()
++        consumos = estado.cargar_json(config.ESTADO_OC_PATH, {})
++        self.assertIn("31555", consumos)
++        self.assertTrue(any("551200" in f for f in consumos["31555"]))
++
++    def test_bug13_visa_solo_con_senal_fuerte(self):
++        hist = {"30111111118": (5, 5), "30222222228": (6, 16), "DIRECTVARGENTINASOCIEDADANONIMA": (8, 8)}
++        ev = lambda archivo, cuit="", nombre="X", texto=False: paso1.evaluar_tarjeta(
++            archivo, {"es_tarjeta": texto}, cuit, nombre, hist)
++        self.assertFalse(ev("fc.pdf", texto=True)[0])                     # pie "Medios de pago: VISA"
++        self.assertIn("menciona VISA", ev("fc.pdf", texto=True)[1])
++        self.assertTrue(ev("(VISA CORPO) fc.pdf")[0])                     # marcada en el nombre
++        self.assertTrue(ev("fc.pdf", cuit="30111111118")[0])              # siempre con tarjeta
++        self.assertTrue(ev("fc.pdf", nombre="DIRECTV ARGENTINA SOCIEDAD ANONIMA")[0])
++        es, nota = ev("fc.pdf", cuit="30222222228")                        # a veces con tarjeta
++        self.assertFalse(es)
++        self.assertIn("6 de 16", nota)
++        self.assertEqual(ev("fc.pdf"), (False, ""))
++
++        # De punta a punta: el PDF menciona VISA en el pie -> Tarjeta NO, Autorizar_Directo NO
++        for f in glob.glob(os.path.join(config.CARPETA_A, "*")):
++            if os.path.isfile(f):
++                os.remove(f)
++        texto = TEXTO_FACTURA.replace("0003-00012345", "0003-00066666") + "\nMedios de pago: transferencia o VISA"
++        crear_pdf(os.path.join(config.CARPETA_A, "pie_visa.pdf"), [texto])
++        paso1.generar_excel_lote()
++        fila = pd.read_excel(paso1.EXCEL_VALIDACION, dtype=str).iloc[0]
++        self.assertEqual(fila["Tarjeta"], "NO")
++        self.assertEqual(fila["Autorizar_Directo"], "NO")
++        self.assertIn("Tarjeta: revisar", fila["Motivo"])
++        os.remove(os.path.join(config.CARPETA_A, "pie_visa.pdf"))
++
++    def test_bug14_proveedor_por_razon_social_sin_coincidencias_sueltas(self):
++        import proveedores
++        base = {"30111111118": {"nombre": "TELMEX ARGENTINA SA", "es_lista_negra": False},
++                "30222222228": {"nombre": "PROVEEDOR X - LISTA NEGRA SA", "es_lista_negra": True},
++                "30333333338": {"nombre": "ECOSAN S. A.", "es_lista_negra": False},
++                "30444444448": {"nombre": "ECOSAN SERVICIOS SRL", "es_lista_negra": False}}
++        nombre = lambda r: proveedores.buscar_proveedor("", r, base)[0]
++        self.assertEqual(nombre("X"), "PROVEEDOR_DESCONOCIDO")          # antes: TELMEX ARGENTINA SA
++        self.assertEqual(nombre("SA"), "PROVEEDOR_DESCONOCIDO")
++        self.assertEqual(nombre("Telmex Argentina S.A."), "TELMEX ARGENTINA SA")
++        self.assertEqual(nombre("ECOSAN SA"), "ECOSAN S. A.")            # igual, aunque haya otro "ECOSAN..."
++        self.assertEqual(nombre("ECOSAN SERVICIOS"), "ECOSAN SERVICIOS SRL")
++        self.assertEqual(nombre("NUEVO PROVEEDOR SRL"), "NUEVO PROVEEDOR SRL")
++
++    def test_bug15_cae_requiere_mencion(self):
++        self.assertFalse(pc.tiene_cae("Nro de cliente 70000123456789"))
++        self.assertTrue(pc.tiene_cae("CAE N°: 76543210987654"))
++        self.assertTrue(pc.tiene_cae("C.A.E.\n\n Vto. 10/10/2026\n 76543210987654"))
++        self.assertTrue(pc.tiene_cae("Comprobante Autorizado ... 76543210987654"))
++
++    def test_bug16_descarga_repasa_dias_anteriores(self):
++        import auto_downloader
++        estado.guardar_json(config.ESTADO_EMAILS, ["20261210093000_a@b.com_Factura", "20261215101500_c@d.com_FC"])
++        self.assertEqual(auto_downloader.obtener_fecha_desde_tracking(), "08/12/2026")   # 15/12 - 7 días
++
++    def test_bug17_bloqueo_entre_procesos(self):
++        carpeta = os.path.join(_entorno.BASE, "locks")
++        with estado.bloqueo("prueba", carpeta) as primero:
++            self.assertTrue(primero)
++            with estado.bloqueo("prueba", carpeta) as segundo:
++                self.assertFalse(segundo)               # el segundo proceso no entra
++        with estado.bloqueo("prueba", carpeta) as otra_vez:
++            self.assertTrue(otra_vez)                   # liberado al salir
++        # Un lock abandonado (proceso que se cortó) se descarta
++        ruta = os.path.join(carpeta, ".viejo.lock")
++        with open(ruta, "w") as f:
++            f.write("x")
++        os.utime(ruta, (0, 0))
++        with estado.bloqueo("viejo", carpeta) as ok:
++            self.assertTrue(ok)
++        # Con los reportes tomados, la regeneración completa se omite
++        with estado.bloqueo("reportes", reporter.carpeta_bloqueo_reportes()):
++            self.assertIsNone(reporter.generar_todos_los_reportes(incluir_oc=False))
++
++    def test_bug18_controles_fiscales_del_qr(self):
++        base = {"30111111118": {"nombre": "TELMEX ARGENTINA SA", "es_lista_negra": False}}
++        ok = paso1.controles_fiscales({"cuit_receptor": "30696428898", "cuit": "30111111118"}, "TELMEX ARGENTINA SA", base)
++        self.assertEqual(ok, [])
++        eurosat = paso1.controles_fiscales({"cuit_receptor": "33676549639"}, "X", base)
++        self.assertEqual(eurosat, [])
++        otro = paso1.controles_fiscales({"cuit_receptor": "30500000017"}, "X", base)
++        self.assertIn("otro CUIT", otro[0])
++        cuit_raro = paso1.controles_fiscales({"cuit": "30999999995"}, "TELMEX ARGENTINA SA", base)
++        self.assertIn("no está en el maestro", cuit_raro[0])
++
++    def test_bug07_prefijo_visa_no_se_duplica(self):
++        # BUG-07: nombre tal como lo propone el Paso 1 para una factura con tarjeta
++        nombre = "$176428 (VISA CORPO) (SEPTIEMBRE) TELMEX ARGENTINA SA FC 376625 REDES Y SOPORTE.pdf"
++        n, emp, visa, monto = paso2._ajustar_prefijos(nombre, {"Tarjeta": "SI", "Empresa": "TELCOM VENTURES"})
++        self.assertEqual(n, "(VISA CORPO) (SEPTIEMBRE) TELMEX ARGENTINA SA FC 376625 REDES Y SOPORTE.pdf")
++        self.assertTrue(visa)
++        self.assertEqual(monto, "$176428")
++        # Tarjeta = NO quita la marca aunque el nombre empiece con el monto
++        n, _, visa, _ = paso2._ajustar_prefijos(nombre, {"Tarjeta": "NO"})
++        self.assertFalse(visa)
++        self.assertNotIn("VISA", n.upper())
++        # Nombre ya roto por el bug: se normaliza; EUROSAT queda después de VISA
++        roto = "$864 (VISA CORPO) $864 (VISA CORPO) (EUROSAT) (NOVIEMBRE) CPS COMUNICACIONES S.A. FC 6978371 GENERAL.pdf"
++        n, emp, _, _ = paso2._ajustar_prefijos(roto, {"Tarjeta": "SI"})
++        self.assertEqual(n, "(VISA CORPO) (EUROSAT) (NOVIEMBRE) CPS COMUNICACIONES S.A. FC 6978371 GENERAL.pdf")
++        self.assertEqual(emp, "EUROSAT")
++
++        # De punta a punta por el Paso 2: un solo monto y un solo (VISA CORPO)
++        crear_pdf(os.path.join(config.CARPETA_A, "visa_paso1.pdf"), [TEXTO_FACTURA])
++        pd.DataFrame([{
++            "Archivo_Original": "visa_paso1.pdf", "Empresa": "TELCOM VENTURES",
++            "Razón_Social": "TELMEX ARGENTINA SA", "Sector": "REDES Y SOPORTE", "Tipo": "FC",
++            "Nro_Comprobante": "376625", "Fecha_Emision": "18/09/2026", "Total": "176428.00",
++            "Tarjeta": "SI", "Autorizar_Directo": "SI", "Acción": "APROBAR",
++            "Nombre_Propuesto": "$176428 (VISA CORPO) (SEPTIEMBRE) TELMEX ARGENTINA SA FC 376625 REDES Y SOPORTE",
++        }]).to_excel(paso2.EXCEL_VALIDACION, index=False)
++        paso2.procesar_excel_lote()
++        archivos = [f for f in os.listdir(config.CARPETA_COMPRAS) if "376625" in f]
++        self.assertEqual(archivos, ["$176428 (VISA CORPO) (SEPTIEMBRE) TELMEX ARGENTINA SA FC 376625 REDES Y SOPORTE.pdf"])
++
++    def test_bug06_anio_de_carpeta_visa_sale_de_la_fecha_de_emision(self):
++        # BUG-06: el año de la carpeta de facturas VISA no puede estar fijo en 2026
++        self.assertTrue(pc.carpeta_facturas_visa("03/01/2027").endswith(os.path.join("2027", "facturas visa")))
++        self.assertTrue(pc.carpeta_facturas_visa("2028-02-10").endswith(os.path.join("2028", "facturas visa")))
++        self.assertNotIn("{anio}", pc.carpeta_facturas_visa(""))  # sin fecha: año actual
++
++        pdf_visa = os.path.join(config.CARPETA_A, "factura_visa_2027.pdf")
++        crear_pdf(pdf_visa, [TEXTO_FACTURA])
++        pd.DataFrame([{
++            "Archivo_Original": "factura_visa_2027.pdf", "Empresa": "TELCOM VENTURES",
++            "Razón_Social": "PROVEEDOR VISA SA", "Sector": "ADM", "Tipo": "FC",
++            "Nro_Comprobante": "88882027", "Fecha_Emision": "03/01/2027", "Total": "500.00",
++            "Tarjeta": "SI", "Autorizar_Directo": "NO", "Acción": "APROBAR",
++            "Nombre_Propuesto": "(ENERO) PROVEEDOR VISA SA FC 88882027 ADM",
++        }]).to_excel(paso2.EXCEL_VALIDACION, index=False)
++        paso2.procesar_excel_lote()
++        carpeta_2027 = os.path.join(_entorno.BASE, "RESUMENES VISA", "2027", "facturas visa")
++        self.assertTrue(any("88882027" in f for f in os.listdir(carpeta_2027)))
++
+     def test_recopilacion_y_confirmacion_proveedor(self):
+         self.assertTrue(estado.es_mail_valido("Facturacion@Proveedor.com.ar"))
+         self.assertFalse(estado.es_mail_valido("desconocido"))
+diff --git a/conciliacion_visa.py b/conciliacion_visa.py
+index 09b89b8..bc1c88c 100644
+--- a/conciliacion_visa.py
++++ b/conciliacion_visa.py
+@@ -90,6 +90,8 @@ def normalizar_importe(val):
+     if val is None:
+         return None
+     val_str = str(val).strip()
++    # Signo: "-1.234,56", "1.234,56-" o "(1.234,56)" son créditos/devoluciones (antes se perdía el signo)
++    negativo = val_str.startswith('-') or val_str.endswith('-') or (val_str.startswith('(') and val_str.endswith(')'))
+     val_str = re.sub(r'[^0-9\.,]', '', val_str)
+     if not val_str:
+         return None
+@@ -102,10 +104,14 @@ def normalizar_importe(val):
+             val_str = val_str.replace(',', '')
+     elif ',' in val_str:
+         val_str = val_str.replace(',', '.')
++    elif val_str.count('.') > 1 or (val_str.count('.') == 1 and len(val_str.split('.')[-1]) == 3):
++        # "1.425" o "12.345.678": punto de miles (mismo criterio que procesador_core.parsear_monto)
++        val_str = val_str.replace('.', '')
+     try:
+-        return float(val_str)
++        valor = float(val_str)
+     except Exception:
+         return None
++    return -valor if negativo else valor
+ 
+ 
+ # ─── PARSER SANTANDER RÍO ─────────────────────────────────────────────────────
+@@ -321,6 +327,7 @@ def parsear_factura(pdf_path):
+     fn = os.path.basename(pdf_path)
+     inv_num = ''
+     amt = None
++    moneda = 'ARS'
+     fecha = ''
+     proveedor = ''
+ 
+@@ -371,6 +378,10 @@ def parsear_factura(pdf_path):
+             m = re.findall(r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+\.\d{2})', line)
+             if m:
+                 amt = normalizar_importe(m[0])
++                moneda = 'USD'
++    if re.search(r'\bMoneda\s*:?\s*(?:USD|D[OÓ]LAR)', text, re.IGNORECASE):
++        moneda = 'USD'
++
+ 
+     # 3. Proveedor / Razón Social identificado
+     m_prov_fn = re.search(r'\([^\)]+\)\s*\([^\)]+\)\s*([^\(]+?)\s+(?:FC|NC|\d{5,})', fn, re.IGNORECASE)
+@@ -399,6 +410,7 @@ def parsear_factura(pdf_path):
+         'path': pdf_path,
+         'inv_num': inv_num,
+         'amount': amt,
++        'moneda': moneda,
+         'proveedor': proveedor,
+         'fecha': fecha,
+         'matched': False
+@@ -432,6 +444,16 @@ def conciliar_movimientos(movimientos, facturas):
+         'MICROSOFT': ['MICROSOFT']
+     }
+ 
++    def _moneda(mov):
++        return 'ARS' if mov.get('Pesos') is not None else 'USD'
++
++    def _misma_moneda(fac, mov):
++        # BUG-19: antes un cargo en USD podía conciliarse con una factura en pesos del mismo número
++        return fac.get('moneda', 'ARS') == _moneda(mov)
++
++    def _menciona(ref, kw):
++        return re.search(r'(?<![A-Z0-9])' + re.escape(kw.upper()) + r'(?![A-Z0-9])', ref) is not None
++
+     # PASO 1: Matcheo estricto (Importe + Proveedor)
+     for mov in movimientos:
+         if mov.get('matched'):
+@@ -443,7 +465,7 @@ def conciliar_movimientos(movimientos, facturas):
+         ref_upper = mov['Referencia'].upper()
+ 
+         for fac in facturas:
+-            if fac['matched'] or fac['amount'] is None:
++            if fac['matched'] or fac['amount'] is None or not _misma_moneda(fac, mov):
+                 continue
+ 
+             # Verificar importe (tolerancia de 5 centavos)
+@@ -451,7 +473,7 @@ def conciliar_movimientos(movimientos, facturas):
+                 # Verificar si coincide el proveedor
+                 prov = fac['proveedor'].upper()
+                 keywords = alias.get(prov, [prov])
+-                if any(kw in ref_upper for kw in keywords):
++                if any(_menciona(ref_upper, kw) for kw in keywords):
+                     mov['PROVEEDOR'] = fac['proveedor'] or mov['PROVEEDOR']
+                     mov['numero de factura'] = fac['inv_num']
+                     mov['Monto total'] = fac['amount']
+@@ -467,7 +489,8 @@ def conciliar_movimientos(movimientos, facturas):
+         if m_amt is None or m_amt == 0:
+             continue
+ 
+-        candidatas = [f for f in facturas if not f['matched'] and f['amount'] is not None and abs(f['amount'] - m_amt) <= 0.05]
++        candidatas = [f for f in facturas if not f['matched'] and f['amount'] is not None
++                      and _misma_moneda(f, mov) and abs(f['amount'] - m_amt) <= 0.05]
+         if len(candidatas) == 1:
+             fac = candidatas[0]
+             mov['PROVEEDOR'] = fac['proveedor'] or mov['PROVEEDOR']
+diff --git a/docs/adr/0014-tratamiento-facturas-visa.md b/docs/adr/0014-tratamiento-facturas-visa.md
+index 35a8d89..6fefc1b 100644
+--- a/docs/adr/0014-tratamiento-facturas-visa.md
++++ b/docs/adr/0014-tratamiento-facturas-visa.md
+@@ -29,3 +29,7 @@ Se requería que en el Paso 3 (procesamiento de lote):
+ - Flujo automatizado sin intervención manual para facturas Visa.
+ - Integración directa entre el procesamiento de compras y la conciliación mensual de tarjetas.
+ 
++## Actualización 2026-12-18 (BUG-13)
++El Paso 1 ya no marca `Tarjeta = SI` porque el PDF diga "visa" o "tarjeta" en cualquier parte (un pie con medios de pago hacía saltear la autorización del sector). Decisión de Gabriela: solo con señal fuerte.
++- **SI:** el nombre del archivo indica VISA, o el proveedor tiene 2 o más facturas registradas y al menos el 80 % fueron VISA (`1_preparar_lote.evaluar_tarjeta`, `reporter.proveedores_con_tarjeta`).
++- **NO con aviso:** el proveedor se pagó con tarjeta alguna vez, o el PDF menciona VISA. La celda *Tarjeta* y el *Motivo* quedan resaltados para revisar.
+diff --git a/docs/adr/0018-clave-canonica-de-duplicados.md b/docs/adr/0018-clave-canonica-de-duplicados.md
+new file mode 100644
+index 0000000..449981d
+--- /dev/null
++++ b/docs/adr/0018-clave-canonica-de-duplicados.md
+@@ -0,0 +1,37 @@
++# ADR-0018: Clave canónica de duplicados y huella del PDF
++
++- **Estado:** Aceptado
++- **Fecha:** 2026-12-18
++
++## Contexto
++Hasta la v3 un comprobante se identificaba solo por razón social + número, y la razón social se
++comparaba con "contiene". La auditoría del 17/12/2026 (BUG-10) mostró falsos duplicados: la NC 906627
++chocaba con la FC 906627 del mismo proveedor, "IBM" con "IBM ARGENTINA SA" y 0002-00000150 con
++0005-00000150. El Paso 1 los proponía RECHAZAR y el Reporte Maestro los juntaba en una fila.
++Las fuentes viejas (Reporte Maestro, carpetas de facturas pagadas) no tienen CUIT ni punto de venta,
++y sus nombres los escribió una persona ("… SA RECIBO POR FC 24316").
++
++## Decisión
++- Clave del comprobante: **CUIT + tipo (FC/NC/ND) + letra + punto de venta + número** (SDD v4 §12.4).
++  El QR AFIP da todo; sin QR se toman del texto (`procesador_core._extraer_punto_venta`, `_extraer_letra`).
++- Huella **SHA-256** del PDF (`procesador_core.huella_archivo`): el mismo archivo reenviado es duplicado
++  aunque cambie el nombre o falle la lectura.
++- `reporter.clasificar_duplicado()` devuelve:
++  - **seguro** (Paso 1 → RECHAZAR): misma huella, o mismo número, tipo, letra y punto de venta (si los
++    dos lados los tienen) con el mismo CUIT o la misma razón social normalizada (`clave_razon`: sin
++    signos ni forma societaria).
++  - **posible** (Paso 1 → REVISION, con el origen en *Motivo*): mismo número y una razón social contiene
++    a la otra (5+ caracteres), o mismo emisor con otro tipo de comprobante.
++- Paso 2 guarda `punto_venta`, `letra` y `sha256` en `registro_facturas.json`.
++- El Reporte Maestro agrupa por razón social + **tipo** + número.
++
++## Alternativas consideradas
++- Mantener "contiene": producía los falsos duplicados de arriba.
++- Igualdad estricta en todas las fuentes: se perdían duplicados reales contra nombres cargados a mano
++  (2 de 22 facturas de prueba ya archivadas). Por eso existe el nivel "posible".
++
++## Consecuencias
++- Menos facturas legítimas rechazadas; los casos dudosos llegan a revisión con el motivo a la vista.
++- Las facturas registradas antes de este cambio no tienen punto de venta ni huella: se comparan por
++  razón social + tipo + número hasta que salgan del período.
++- La misma clave sirve para no importar dos veces un comprobante en Bejerman (SDD v4 §12.5).
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 78425c3..8c95705 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -17,3 +17,5 @@ Formato: Contexto · Decisión · Alternativas · Consecuencias. Para agregar un
+ | [0011](0011-lanzador-unico-de-python.md) | Lanzador único de Python y .venv con paquetes del sistema | Aceptado |
+ | [0012](0012-no-cerrar-excel-a-la-fuerza.md) | No cerrar Excel a la fuerza | Aceptado |
+ | [0013](0013-entrega-con-script-de-aplicacion.md) | Entrega de la actualización con un script de aplicación | Aceptado |
++| [0014](0014-tratamiento-facturas-visa.md) | Tratamiento de facturas VISA | Aceptado |
++| [0018](0018-clave-canonica-de-duplicados.md) | Clave canónica de duplicados y huella del PDF (BUG-10) | Aceptado |
+diff --git a/tesoreria_pagos/indexar_legajos_pago.py b/tesoreria_pagos/indexar_legajos_pago.py
+index d9c6dd4..22d92f3 100644
+--- a/tesoreria_pagos/indexar_legajos_pago.py
++++ b/tesoreria_pagos/indexar_legajos_pago.py
+@@ -16,9 +16,12 @@ if hasattr(sys.stdout, 'reconfigure'):
+     sys.stdout.reconfigure(encoding='utf-8')
+ 
+ # ─── RUTAS Y CONFIGURACIÓN ───────────────────────────────────────────────────
++# Una carpeta por año en "Facturas a pagar" (BUG-06: antes solo 2026). Las que no existen se saltean.
++_ANIO_INICIO_LEGAJOS = 2026
+ CARPETAS_LEGAJOS = [
+     r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\Periodo Actual",
+-    r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\2026"
++    *[rf"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\{a}"
++      for a in range(datetime.now().year, _ANIO_INICIO_LEGAJOS - 1, -1)],
+ ]
+ 
+ HTML_SALIDA = r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\Reporte_Legajos_Pago.html"
+@@ -194,7 +197,7 @@ def _guardar_cache_legajos(cache):
+ 
+ 
+ def generar_reporte_legajos():
+-    print("🚀 Iniciando indexación de Legajos de Pago 2026...")
++    print("🚀 Iniciando indexación de Legajos de Pago...")
+     registros = []
+     procesados_set = set()
+     cache = _cargar_cache_legajos()
+@@ -267,7 +270,7 @@ def _escribir_html_legajos(df, ruta_salida):
+     <meta charset="UTF-8">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+-    <title>Reporte de Legajos y Liquidaciones de Pago 2026</title>
++    <title>Reporte de Legajos y Liquidaciones de Pago</title>
+     <!-- Bootstrap 5 CSS -->
+     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+     <!-- DataTables CSS -->
+@@ -300,7 +303,7 @@ def _escribir_html_legajos(df, ruta_salida):
+     <div class="container-fluid">
+         <div class="d-flex justify-content-between align-items-center mb-3">
+             <div>
+-                <h2 class="text-primary fw-bold">💳 Reporte de Legajos de Pago y Liquidaciones (2026)</h2>
++                <h2 class="text-primary fw-bold">💳 Reporte de Legajos de Pago y Liquidaciones</h2>
+                 <p class="text-muted mb-0">Última actualización: <strong>{timestamp_actual}</strong> | Total de Liquidaciones: <strong>{len(df)}</strong></p>
+             </div>
+             <div>

@@ -1,9 +1,12 @@
 import os
 import re
 import sys
+import json
 from pathlib import Path
 from datetime import datetime
 import pandas as pd
+
+CACHE_LEGAJOS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache_legajos.json")
 try:
     import pymupdf as fitz  # PyMuPDF >= 1.24
 except ImportError:  # versiones viejas
@@ -13,12 +16,48 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
 # ─── RUTAS Y CONFIGURACIÓN ───────────────────────────────────────────────────
+# Una carpeta por año en "Facturas a pagar" (BUG-06: antes solo 2026). Las que no existen se saltean.
+_ANIO_INICIO_LEGAJOS = 2026
 CARPETAS_LEGAJOS = [
     r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\Periodo Actual",
-    r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\2026"
+    *[rf"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\{a}"
+      for a in range(datetime.now().year, _ANIO_INICIO_LEGAJOS - 1, -1)],
 ]
 
 HTML_SALIDA = r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\Reporte_Legajos_Pago.html"
+
+def importe_a_float(texto):
+    """Convierte un importe con separadores en cualquiera de los dos formatos (1,234.56 o 1.234,56).
+
+    El separador decimal es el último de los dos que aparece; con uno solo, es decimal si lo siguen 1 o 2 dígitos.
+    """
+    t = re.sub(r"[^\d,\.\-]", "", str(texto or ""))
+    if not re.search(r"\d", t):
+        return None
+    if "," in t and "." in t:
+        dec = "," if t.rfind(",") > t.rfind(".") else "."
+    elif "," in t or "." in t:
+        sep = "," if "," in t else "."
+        dec = sep if len(t) - t.rfind(sep) - 1 in (1, 2) and t.count(sep) == 1 else None
+    else:
+        dec = None
+    miles = {",": ".", ".": ","}.get(dec) if dec else None
+    if miles:
+        t = t.replace(miles, "")
+    if dec:
+        t = t.replace(dec, ".")
+    else:
+        t = t.replace(",", "").replace(".", "")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def formatear_importe(valor):
+    """Mismo formato que el Total Bruto y el Total Neto del PDF: 1,234.56."""
+    return f"{valor:,.2f}"
+
 
 def parsear_liquidacion_pdf(ruta_pdf):
     """Lee y extrae la información estructurada del PDF de Liquidación de Pago."""
@@ -129,21 +168,22 @@ def parsear_liquidacion_pdf(ruta_pdf):
         if m_neto:
             neto_str = m_neto.group(1)
 
-        # Sumar todas las retenciones presentes
-        ret_Ganancias = re.search(r'Retenciones\s*Ganancias\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
-        ret_IVA = re.search(r'Retenciones\s*I\.V\.A\.\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
-        ret_IIBB = re.search(r'Retenciones\s*Ing\.?\s*Brutos\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
-        ret_SUSS = re.search(r'Retenciones\s*Seg\.?\s*Social\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
-        ret_Otros = re.search(r'Retenciones\s*Otros\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+        # Retenciones por impuesto (BUG-23: los importes vienen como 1,234.56 y se leían como 1.234,56)
+        patrones_ret = {
+            "Ganancias": r'Retenciones\s*Ganancias\s*:\s*\n?\s*\$\s*([\d\.,]+)',
+            "IVA": r'Retenciones\s*I\.V\.A\.\s*:\s*\n?\s*\$\s*([\d\.,]+)',
+            "IIBB": r'Retenciones\s*Ing\.?\s*Brutos\s*:\s*\n?\s*\$\s*([\d\.,]+)',
+            "SUSS": r'Retenciones\s*Seg\.?\s*Social\s*:\s*\n?\s*\$\s*([\d\.,]+)',
+            "Otros": r'Retenciones\s*Otros\s*:\s*\n?\s*\$\s*([\d\.,]+)',
+        }
+        detalle_ret = {}
+        for impuesto, patron in patrones_ret.items():
+            r_m = re.search(patron, texto_pagina1)
+            valor = importe_a_float(r_m.group(1)) if r_m else None
+            detalle_ret[impuesto] = round(valor, 2) if valor is not None else 0.0
+        tot_ret_val = sum(detalle_ret.values())
 
-        tot_ret_val = 0.0
-        for r_m in [ret_Ganancias, ret_IVA, ret_IIBB, ret_SUSS, ret_Otros]:
-            if r_m:
-                v_str = r_m.group(1).replace(".", "").replace(",", ".")
-                try: tot_ret_val += float(v_str)
-                except: pass
-
-        retenciones_str = f"{tot_ret_val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if tot_ret_val > 0 else "0,00"
+        retenciones_str = formatear_importe(tot_ret_val)
 
         # 7. Medio de Pago / Banco
         banco = "N/A"
@@ -159,6 +199,7 @@ def parsear_liquidacion_pdf(ruta_pdf):
             "CUIT": cuit_prov,
             "Total Bruto": bruto_str if bruto_str else "0.00",
             "Retenciones": retenciones_str,
+            "Retenciones detalle": detalle_ret,
             "Total Neto": neto_str if neto_str else "0.00",
             "Banco": banco,
             "Comprobantes": comprobantes,
@@ -170,10 +211,34 @@ def parsear_liquidacion_pdf(ruta_pdf):
         print(f"⚠️ Error leyendo PDF {ruta_pdf}: {e}")
         return None
 
+def _cargar_cache_legajos():
+    if os.path.exists(CACHE_LEGAJOS_PATH):
+        try:
+            with open(CACHE_LEGAJOS_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def _guardar_cache_legajos(cache):
+    try:
+        temp_path = CACHE_LEGAJOS_PATH + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+        os.replace(temp_path, CACHE_LEGAJOS_PATH)
+    except Exception as e:
+        print(f"⚠️ Error guardando caché de legajos: {e}")
+
+
 def generar_reporte_legajos():
-    print("🚀 Iniciando indexación de Legajos de Pago 2026...")
+    print("🚀 Iniciando indexación de Legajos de Pago...")
     registros = []
     procesados_set = set()
+    cache = _cargar_cache_legajos()
+    cambios_cache = False
+    leidos_red = 0
+    desde_cache = 0
 
     for base_folder in CARPETAS_LEGAJOS:
         if not os.path.exists(base_folder):
@@ -187,13 +252,43 @@ def generar_reporte_legajos():
                     ruta_pdf = os.path.join(root, f)
                     if ruta_pdf in procesados_set:
                         continue
+                    procesados_set.add(ruta_pdf)
 
-                    # Inspeccionar si es una Liquidación de Pago
+                    try:
+                        st = os.stat(ruta_pdf)
+                        mtime = int(st.st_mtime)
+                        size = st.st_size
+                    except OSError:
+                        continue
+
+                    # Verificar si ya está en caché con mismo mtime y size (ahorro de transferencia de red)
+                    cached_entry = cache.get(ruta_pdf)
+                    # Las liquidaciones indexadas antes de BUG-23 no tienen el detalle por impuesto: se releen una vez
+                    cache_vigente = not (cached_entry and cached_entry.get("es_liq") and cached_entry.get("data")
+                                         and "Retenciones detalle" not in cached_entry["data"])
+                    if cached_entry and cache_vigente and cached_entry.get("mtime") == mtime and cached_entry.get("size") == size:
+                        if cached_entry.get("es_liq") and cached_entry.get("data"):
+                            registros.append(cached_entry["data"])
+                        desde_cache += 1
+                        continue
+
+                    # Inspeccionar si es una Liquidación de Pago leyendo el PDF remoto
+                    leidos_red += 1
                     data = parsear_liquidacion_pdf(ruta_pdf)
+                    cache[ruta_pdf] = {
+                        "mtime": mtime,
+                        "size": size,
+                        "es_liq": bool(data),
+                        "data": data,
+                    }
+                    cambios_cache = True
                     if data:
-                        procesados_set.add(ruta_pdf)
                         registros.append(data)
 
+    if cambios_cache:
+        _guardar_cache_legajos(cache)
+
+    print(f"✅ Se procesaron {len(procesados_set)} PDFs ({desde_cache} desde caché local, {leidos_red} leídos de red).")
     print(f"✅ Se encontraron {len(registros)} Liquidaciones de Pago válidas.")
     if not registros:
         print("❌ No se encontraron datos para generar el reporte.")
@@ -213,7 +308,7 @@ def _escribir_html_legajos(df, ruta_salida):
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <title>Reporte de Legajos y Liquidaciones de Pago 2026</title>
+    <title>Reporte de Legajos y Liquidaciones de Pago</title>
     <!-- Bootstrap 5 CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <!-- DataTables CSS -->
@@ -246,7 +341,7 @@ def _escribir_html_legajos(df, ruta_salida):
     <div class="container-fluid">
         <div class="d-flex justify-content-between align-items-center mb-3">
             <div>
-                <h2 class="text-primary fw-bold">💳 Reporte de Legajos de Pago y Liquidaciones (2026)</h2>
+                <h2 class="text-primary fw-bold">💳 Reporte de Legajos de Pago y Liquidaciones</h2>
                 <p class="text-muted mb-0">Última actualización: <strong>{timestamp_actual}</strong> | Total de Liquidaciones: <strong>{len(df)}</strong></p>
             </div>
             <div>
@@ -305,6 +400,11 @@ def _escribir_html_legajos(df, ruta_salida):
             
         comps_str = "<br>".join(comps_txt) if comps_txt else "<span class='text-muted'>Sin detalle</span>"
         
+        # Detalle de retenciones por impuesto debajo del total (BUG-23)
+        detalle = row.get('Retenciones detalle') if isinstance(row.get('Retenciones detalle'), dict) else {}
+        det_txt = "<br>".join(f"{k}: {formatear_importe(v)}" for k, v in detalle.items() if v)
+        ret_celda = f"{row['Retenciones']}" + (f"<br><small class='text-muted'>{det_txt}</small>" if det_txt else "")
+
         ruta_legajo = str(row['Ruta Legajo'])
         nombre_carpeta_legajo = os.path.basename(ruta_legajo)
         ruta_link = f'<a href="file:///{ruta_legajo.replace("#", "%23")}" target="_blank" class="text-decoration-none" title="Abrir carpeta legajo">📁 {nombre_carpeta_legajo}</a>'
@@ -318,7 +418,7 @@ def _escribir_html_legajos(df, ruta_salida):
                         <td style="font-family: monospace;">{row['CUIT']}</td>
                         <td><div class="comp-list">{comps_str}</div></td>
                         <td class="text-end fw-bold text-dark">{row['Total Bruto']}</td>
-                        <td class="text-end text-danger">{row['Retenciones']}</td>
+                        <td class="text-end text-danger">{ret_celda}</td>
                         <td class="text-end fw-bold text-success">{row['Total Neto']}</td>
                         <td><small>{row['Banco']}</small></td>
                         <td style="font-size: 0.75rem; word-break: break-all;">{ruta_link}</td>

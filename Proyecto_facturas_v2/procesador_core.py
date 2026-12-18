@@ -4,6 +4,7 @@
 # y el modo interactivo legado (iniciar_proceso_interactivo, usado desde notebooks).
 # Este módulo NO debe importar Outlook (win32com) ni el reporter al cargarse:
 # esos imports se hacen dentro de las funciones que los necesitan.
+import hashlib
 import os
 import re
 import shutil
@@ -16,8 +17,8 @@ except ImportError:  # versiones viejas
     import fitz
 import pandas as pd
 
-from config import (ARCHIVO_PROVEEDORES, CARPETA_A, CARPETA_AUTORIZACION, CARPETA_B,
-                    CARPETA_C, MESES_ESPANOL, REPORTE_MAESTRO_HTML)
+from config import (ARCHIVO_PROVEEDORES, CARPETA_A, CARPETA_ADJUNTOS, CARPETA_AUTORIZACION, CARPETA_B,
+                    CARPETA_C, CARPETA_FACTURAS_VISA, MESES_ESPANOL, REPORTE_MAESTRO_HTML)
 from pdf_rules import REGLAS_EXTRACCION
 from proveedor_rules import analizar_pdf_ecosan, es_factura_por_remitente
 from proveedores import buscar_proveedor, cargar_excel_proveedores
@@ -73,12 +74,65 @@ def nombre_mes_desde_fecha(fecha_emision, defecto=None):
     if defecto is None:
         defecto = MESES_ESPANOL.get(datetime.now().month, "MES")
     if fecha_emision:
-        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d"):
             try:
                 return MESES_ESPANOL.get(datetime.strptime(str(fecha_emision).strip()[:10], fmt).month, defecto)
             except ValueError:
                 continue
     return defecto
+
+
+_MESES_CARPETA_NUMERADOS = {
+    1: "01 - ENERO", 2: "02 - FEBRERO", 3: "03 - MARZO", 4: "04 - ABRIL",
+    5: "05 - MAYO", 6: "06 - JUNIO", 7: "07 - JULIO", 8: "08 - AGOSTO",
+    9: "09 - SEPTIEMBRE", 10: "10 - OCTUBRE", 11: "11 - NOVIEMBRE", 12: "12 - DICIEMBRE"
+}
+
+
+def carpeta_mes_desde_fecha(fecha_emision):
+    """
+    Devuelve (año_str, subcarpeta_mes) a partir de la fecha de emisión.
+    Ej: '15/09/2026' -> ('2026', '09 - SEPTIEMBRE'). Fallback: año y mes actuales.
+    """
+    ahora = datetime.now()
+    anio_defecto = str(ahora.year)
+    mes_defecto = _MESES_CARPETA_NUMERADOS.get(ahora.month, f"{ahora.month:02d}")
+    if fecha_emision:
+        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d"):
+            try:
+                dt = datetime.strptime(str(fecha_emision).strip()[:10], fmt)
+                return str(dt.year), _MESES_CARPETA_NUMERADOS.get(dt.month, f"{dt.month:02d}")
+            except ValueError:
+                continue
+    return anio_defecto, mes_defecto
+
+
+def carpeta_facturas_visa(fecha_emision, plantilla=None):
+    """
+    Carpeta de archivo de una factura VISA según el AÑO DE EMISIÓN (BUG-06).
+    La plantilla (config.CARPETA_FACTURAS_VISA) lleva "{anio}"; sin fecha legible se usa el año actual.
+    Ej: '03/01/2027' -> '...\\RESUMENES VISA\\2027\\facturas visa'.
+    """
+    plantilla = plantilla or CARPETA_FACTURAS_VISA
+    anio, _ = carpeta_mes_desde_fecha(fecha_emision)
+    return plantilla.replace("{anio}", anio)
+
+
+def formatear_monto_prefijo(monto_val):
+    """
+    Formatea el monto total para anteponerlo al nombre del archivo de factura Visa.
+    Ej: 176428 -> '$176428', 167786.2 -> '$167786.2', 1425.55 -> '$1425.55'.
+    Devuelve cadena vacía si no se puede determinar un monto positivo.
+    """
+    m = parsear_monto(monto_val)
+    if m is None or m <= 0:
+        return ""
+    if abs(m - round(m)) < 1e-6:
+        return f"${int(round(m))}"
+    s = f"{m:.2f}"
+    if s.endswith("0"):
+        s = s[:-1]
+    return f"${s}"
 
 
 def _buscar_monto(clave, texto, ultimo=False):
@@ -160,7 +214,10 @@ def tiene_cae(texto):
     t = normalizar_texto(texto)
     if re.search(r"\bc[.\s]*a[.\s]*e[.\s]*[a\s:\.\|n°º]*\n?\s*\|?\s*(\d{14,15})\b", t):
         return True
-    if re.search(r"\b[678]\d{13}\b", t):
+    # Número de 14 dígitos suelto (el PDF separa la etiqueta del número): solo cuenta si el
+    # documento menciona el CAE en algún lado. BUG-15: antes cualquier número así (nro. de
+    # cliente, código interno) bastaba para tomar el documento como factura.
+    if re.search(r"\b[678]\d{13}\b", t) and re.search(r"\bc[.\s]?a[.\s]?e\b|comprobante autorizado", t):
         return True
     return bool(re.search(r"\bcae\b\s*[:\.]?\s*\d{14}", t, re.MULTILINE))
 
@@ -235,6 +292,54 @@ def _extraer_numero(texto_original):
     return "SinNumero"
 
 
+# Letra del comprobante según el código AFIP (QR o "COD. 01" impreso)
+_LETRA_POR_TIPO_AFIP = {
+    1: "A", 2: "A", 3: "A", 201: "A", 202: "A", 203: "A",
+    6: "B", 7: "B", 8: "B", 206: "B", 207: "B", 208: "B",
+    11: "C", 12: "C", 13: "C", 211: "C", 212: "C", 213: "C",
+    51: "M", 52: "M", 53: "M",
+}
+
+
+def letra_desde_tipo_afip(tipo_cmp):
+    try:
+        return _LETRA_POR_TIPO_AFIP.get(int(tipo_cmp), "")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _extraer_punto_venta(texto_original):
+    """Punto de venta como número sin ceros ('00002-00000850' -> '2'). '' si no se encuentra."""
+    m = re.search(r"\b(\d{4,5})\s*-\s*\d{8}\b", texto_original) or \
+        re.search(r"\b(\d{4,5})[A-Za-z]\d{8}\b", texto_original) or \
+        re.search(r"Punto\s*de\s*Venta\s*[:\.]?\s*(\d{1,5})\b", texto_original, re.IGNORECASE)
+    return str(int(m.group(1))) if m else ""
+
+
+def _extraer_letra(texto_original):
+    """Letra A/B/C/M del comprobante a partir del texto ('FACTURA A', 'COD. 01'). '' si no se encuentra."""
+    t = normalizar_texto(texto_original)
+    # "FACTURA A" seguido de fin de línea, "COD", "N°" o un número (no "factura a nombre de...")
+    m = re.search(r"\b(?:factura|nota\s+de\s+(?:credito|debito))\s+([abcm])\b"
+                  r"(?=[ \t]*(?:$|cod|n\s*[°º]|nro|numero|\d))", t, re.MULTILINE)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r"\bcod(?:igo)?\.?\s*(?:n\s*[°º]?)?\s*[:\.]?\s*0*(\d{1,3})\b", t)
+    return letra_desde_tipo_afip(m.group(1)) if m else ""
+
+
+def huella_archivo(ruta):
+    """SHA-256 del archivo: detecta el mismo PDF reenviado aunque cambie el nombre o falle la lectura."""
+    try:
+        h = hashlib.sha256()
+        with open(ruta, "rb") as f:
+            for bloque in iter(lambda: f.read(1 << 20), b""):
+                h.update(bloque)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
 def _extraer_razon_social(texto_original):
     razon_social = ""
     # Primera línea con forma societaria que no sea la empresa propia / Eurosat (clientes)
@@ -283,8 +388,93 @@ def _cuits_proveedor(texto):
     return sorted(encontrados, key=lambda x: not cuit_valido(x))  # sort estable: conserva el orden de aparición
 
 
-def extraer_importes(texto):
-    """MEJ-02: neto, IVA 21/10.5/27, otros impuestos y total (floats o None)."""
+# ─── BUG-22: facturas con columnas en pesos y en dólares (ej. CPS COMUNICACIONES) ────
+# El texto del PDF trae primero todos los importes y después las etiquetas, así que
+# "etiqueta + número" no encuentra el total o toma la columna en USD. El importe en letras
+# ("Son PESOS ... con 30/100") es el total legal en pesos y manda cuando está.
+_UNIDADES = {
+    "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6,
+    "siete": 7, "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13,
+    "catorce": 14, "quince": 15, "dieciseis": 16, "diecisiete": 17, "dieciocho": 18,
+    "diecinueve": 19, "veinte": 20, "veintiun": 21, "veintiuno": 21, "veintiuna": 21,
+    "veintidos": 22, "veintitres": 23, "veinticuatro": 24, "veinticinco": 25,
+    "veintiseis": 26, "veintisiete": 27, "veintiocho": 28, "veintinueve": 29,
+    "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60, "setenta": 70,
+    "ochenta": 80, "noventa": 90, "cien": 100, "ciento": 100, "doscientos": 200,
+    "doscientas": 200, "trescientos": 300, "trescientas": 300, "cuatrocientos": 400,
+    "cuatrocientas": 400, "quinientos": 500, "quinientas": 500, "seiscientos": 600,
+    "seiscientas": 600, "setecientos": 700, "setecientas": 700, "ochocientos": 800,
+    "ochocientas": 800, "novecientos": 900, "novecientas": 900,
+}
+_RX_SON_PESOS = re.compile(r"son\s+pesos\s*:?\s+([a-z\s\-]+?)\s+con\s+(\d{1,2})\s*/\s*100", re.DOTALL)
+_RX_BIMONETARIO = re.compile(r"u\$s|total\s*usd|expresados\s+en\s+(?:usd|d[oó]lares)", re.IGNORECASE)
+
+
+def numero_en_letras(palabras):
+    """'cinco millones seiscientos cincuenta y ocho mil quinientos setenta y seis' -> 5658576. None si no entiende."""
+    total = actual = 0
+    vistas = 0
+    for p in palabras.split():
+        if p == "y":
+            continue
+        if p in _UNIDADES:
+            actual += _UNIDADES[p]
+        elif p == "mil":
+            actual = (actual or 1) * 1000
+        elif p in ("millon", "millones"):
+            total += (actual or 1) * 1_000_000
+            actual = 0
+            continue
+        else:
+            return None
+        vistas += 1
+        if p == "mil":
+            total += actual
+            actual = 0
+    return total + actual if vistas or total else None
+
+
+def total_en_letras(texto):
+    """Total de 'Son PESOS ... con NN/100' (float) o None."""
+    t = re.sub(r"(\w)-\s+(\w)", r"\1\2", normalizar_texto(texto))  # "o- cho" -> "ocho"
+    m = _RX_SON_PESOS.search(t)
+    if not m:
+        return None
+    entero = numero_en_letras(re.sub(r"\s+", " ", m.group(1)).strip())
+    return None if entero is None else round(entero + int(m.group(2)) / 100, 2)
+
+
+def _par_neto_iva(texto, neto_preferido=None):
+    """Busca entre los importes del texto un neto N cuyo IVA (21 / 10,5 / 27 %) también figure."""
+    montos = {parsear_monto(c) for c in re.findall(REGLAS_EXTRACCION["rx_monto_suelto"], texto)} - {None, 0}
+    pares = []
+    for n in sorted(montos, reverse=True):
+        for clave, tasa in (("iva_21", 0.21), ("iva_105", 0.105), ("iva_27", 0.27)):
+            if round(n * tasa, 2) in montos:
+                pares.append((n, clave, round(n * tasa, 2)))
+    for par in pares:
+        if neto_preferido is None or par[0] == neto_preferido:
+            return par
+    return None
+
+
+def total_qr_en_pesos(qr):
+    """BUG-22: el QR trae el importe en la moneda del comprobante; si no es PES se pasa a pesos con 'ctz'."""
+    importe = qr.get("importe_total")
+    if importe is None:
+        return None
+    moneda, ctz = (qr.get("moneda") or "PES").upper(), qr.get("cotizacion")
+    if moneda != "PES" and ctz and ctz > 1:
+        importe *= ctz
+    return round(importe, 2)
+
+
+def extraer_importes(texto, texto_sin_orden=""):
+    """
+    MEJ-02: neto, IVA 21/10.5/27, otros impuestos y total (floats o None).
+    texto_sin_orden: el mismo PDF leído con get_text() sin sort. BUG-22: con sort=True la columna
+    de totales queda en medio del importe en letras ("... quinientos  SubTotal: u$s ... setenta").
+    """
     neto, subtotal_crudo = _buscar_monto("rx_subtotal", texto)
     iva_21, _ = _buscar_monto("rx_iva_21", texto)
     iva_105, _ = _buscar_monto("rx_iva_105", texto)
@@ -299,6 +489,26 @@ def extraer_importes(texto):
     total, _ = _buscar_monto("rx_total_especifico", texto, ultimo=True)
     if total is None:
         total, _ = _buscar_monto("rx_total", texto, ultimo=True)
+
+    # BUG-22: el importe en letras es el total en pesos; corrige la columna en USD o el total no leído
+    en_letras = total_en_letras(texto) or (total_en_letras(texto_sin_orden) if texto_sin_orden else None)
+    if en_letras and (total is None or abs(total - en_letras) > 0.01):
+        total = en_letras
+    ivas = {"iva_21": iva_21, "iva_105": iva_105, "iva_27": iva_27}
+    bimonetario = bool(_RX_BIMONETARIO.search(texto))
+    if not any(ivas.values()) or bimonetario:
+        par = _par_neto_iva(texto, None if bimonetario else neto)
+        # Solo si cierra con el total: neto + IVA <= total y la diferencia (percepciones) es chica
+        if par and total and 0 <= total - par[0] - par[2] <= 0.15 * total:
+            neto, clave_iva, valor_iva = par
+            subtotal_crudo = subtotal_crudo if not bimonetario else f"{neto:.2f}"
+            ivas = {"iva_21": None, "iva_105": None, "iva_27": None}
+            ivas[clave_iva] = valor_iva
+            if bimonetario and total and otros is None and total - neto - valor_iva > 0.01:
+                otros = round(total - neto - valor_iva, 2)  # percepciones: no están junto a su etiqueta
+        elif bimonetario:
+            neto, subtotal_crudo = None, ""  # el "Subtotal" leído puede ser la columna en USD
+    iva_21, iva_105, iva_27 = ivas["iva_21"], ivas["iva_105"], ivas["iva_27"]
 
     return {
         "subtotal": subtotal_crudo,      # texto tal cual (compatibilidad con la columna histórica)
@@ -320,6 +530,7 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
         doc = fitz.open(ruta_pdf)
         num_paginas = len(doc)
         paginas = [p.get_text("text", sort=True) for p in doc]
+        texto_sin_orden = "\n".join(p.get_text() for p in doc)  # BUG-22: importe en letras sin cortar
         doc.close()
     except Exception as e:
         return False, f"Error de lectura: {e}"
@@ -370,6 +581,11 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
             tipo = "FC"
 
         nro = qr["numero"] if qr and qr.get("numero") else _extraer_numero(texto_original)
+        if qr and qr.get("numero"):
+            punto_venta = str(int(qr["punto_venta"])) if str(qr.get("punto_venta", "")).isdigit() else ""
+            letra = letra_desde_tipo_afip(qr.get("tipo_cmp"))
+        else:
+            punto_venta, letra = _extraer_punto_venta(texto_original), _extraer_letra(texto_original)
         razon_social = _extraer_razon_social(texto_original)
 
         # ─── CUIT DEL PROVEEDOR ───────────────────────────────────────────
@@ -402,9 +618,9 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
         m_oc = re.search(REGLAS_EXTRACCION["rx_oc"], texto_original, re.IGNORECASE)
         oc_encontrada = m_oc.group(1).strip() if m_oc else ""
 
-        importes = extraer_importes(texto_original)
+        importes = extraer_importes(texto_original, texto_sin_orden)
         if qr and qr.get("importe_total") is not None:
-            importes["total"] = round(qr["importe_total"], 2)
+            importes["total"] = total_qr_en_pesos(qr)
 
         es_tarjeta = bool(re.search(r"\b(visa\s*corpo|visacorpo|visa|tarjeta\s*de\s*credito|pago\s*con\s*tarjeta)\b",
                                     texto_original, re.IGNORECASE))
@@ -412,6 +628,8 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
         datos = {
             "tipo": tipo,
             "numero": nro,
+            "punto_venta": punto_venta,
+            "letra": letra,
             "razon_social": razon_social,
             "cuit": cuit_proveedor,
             "fecha_emision": fecha_emision_str,
@@ -421,6 +639,7 @@ def extraer_datos_pdf(ruta_pdf, remitente="", leer_qr=True):
             "items": extraer_items(texto_original),
             "qr_afip": bool(qr),
             "cae": qr.get("cae", "") if qr else "",
+            "cuit_receptor": qr.get("cuit_receptor", "") if qr else "",
         }
         datos.update(importes)
         return True, datos
@@ -436,6 +655,7 @@ def extraer_datos_livianos(ruta_pdf, leer_qr_si_falta=True):
     try:
         doc = fitz.open(ruta_pdf)
         texto = "\n".join(doc[i].get_text("text", sort=True) for i in range(min(3, len(doc))))
+        texto_sin_orden = "\n".join(doc[i].get_text() for i in range(min(3, len(doc))))
         doc.close()
     except Exception:
         return {}
@@ -446,7 +666,7 @@ def extraer_datos_livianos(ruta_pdf, leer_qr_si_falta=True):
         datos["fecha_emision"] = m_fecha.group(1).replace("-", "/")
     posibles = _cuits_proveedor(texto)
     datos["cuit"] = posibles[0] if posibles else ""
-    datos.update(extraer_importes(texto))
+    datos.update(extraer_importes(texto, texto_sin_orden))
     datos["items"] = extraer_items(texto)
 
     if leer_qr_si_falta and (not datos["fecha_emision"] or datos.get("total") is None):
@@ -455,7 +675,7 @@ def extraer_datos_livianos(ruta_pdf, leer_qr_si_falta=True):
             datos["fecha_emision"] = datos["fecha_emision"] or qr.get("fecha_emision", "")
             datos["cuit"] = datos["cuit"] or qr.get("cuit", "")
             if datos.get("total") is None and qr.get("importe_total") is not None:
-                datos["total"] = round(qr["importe_total"], 2)
+                datos["total"] = total_qr_en_pesos(qr)
             datos["qr_afip"] = True
     return datos
 
@@ -477,6 +697,29 @@ def fusionar_pdfs_adjuntos(lista_rutas_pdf, ruta_salida):
             print(f"⚠️ No se pudo fusionar {ruta}: {e}")
     doc_salida.save(ruta_salida)
     doc_salida.close()
+
+
+def nombre_base_factura(fecha_emision, razon_social, tipo, numero, sector, oc=""):
+    """
+    Nombre de archivo sin prefijos de control: "(MES) RAZON TIPO NUMERO SECTOR[ -OC n]".
+    Los prefijos "$monto", "(VISA CORPO)" y "(EUROSAT)" los agrega quien llama.
+    """
+    nombre = f"({nombre_mes_desde_fecha(fecha_emision)}) {razon_social} {tipo or 'FC'} {numero or 'S_N'} {sector or 'GENERAL'}"
+    return f"{nombre} -OC {oc}" if oc else nombre
+
+
+def carpeta_adjuntos(archivo):
+    """Carpeta donde el usuario deja los PDF extra de una factura: ADJUNTOS\\<nombre sin .pdf>."""
+    return os.path.join(CARPETA_ADJUNTOS, os.path.splitext(os.path.basename(archivo))[0])
+
+
+def pdfs_adjuntos(archivo):
+    """PDF extra para fusionar con `archivo` (orden alfabético); lista vacía si no hay carpeta."""
+    carpeta = carpeta_adjuntos(archivo)
+    if not os.path.isdir(carpeta):
+        return []
+    return [os.path.join(carpeta, f) for f in sorted(os.listdir(carpeta), key=str.lower)
+            if f.lower().endswith(".pdf") and os.path.isfile(os.path.join(carpeta, f))]
 
 
 def obtener_ruta_unica(ruta):
@@ -510,7 +753,7 @@ def obtener_ultima_fecha_procesada(ruta_html):
 
 def iniciar_proceso_interactivo(ejecutar_descarga=False, usar_filtro_fecha=True, fecha_inicio="01/07/2026", fecha_fin="", filtro_correo=""):
     """Modo interactivo LEGADO (consola, uno por uno). El flujo recomendado es Paso 1 + Paso 2."""
-    from reporter import generar_reporte_html, obtener_facturas_procesadas
+    from reporter import es_factura_duplicada, generar_reporte_html, obtener_facturas_procesadas
 
     ruta_html_reporte = REPORTE_MAESTRO_HTML
 
@@ -603,9 +846,7 @@ def iniciar_proceso_interactivo(ejecutar_descarga=False, usar_filtro_fecha=True,
 
         # --- 🛡️ VALIDACIÓN ANTICIPADA DE DUPLICADOS (RAZÓN SOCIAL + NÚMERO, como el historial) ---
         nro_str = str(datos.get('numero', '')).strip()
-        identidad_factura = (re.sub(r'^(\([^)]+\)\s*)+', '', nombre_final).strip().upper(), nro_str)
-
-        if identidad_factura in facturas_procesadas_historico or nro_str == "SinNumero":
+        if es_factura_duplicada(nombre_final, nro_str, facturas_procesadas_historico) or nro_str == "SinNumero":
             for r_fusa in archivos_a_fusionar:
                 destino_duplicado = obtener_ruta_unica(os.path.join(CARPETA_B, os.path.basename(r_fusa)))
                 shutil.move(r_fusa, destino_duplicado)

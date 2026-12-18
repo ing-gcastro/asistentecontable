@@ -73,7 +73,9 @@ REGLAS_EXTRACCION = {
     "cuit_propio": "30696428898",
     "cuit_eurosat": "33676549639",
     "nombre_eurosat": "EUROSAT",
-    "rx_oc": r"OC[\s:-]*(\d{2,6})",
+    # OC como palabra suelta ("OC 21029", "O.C. N° 21029", "Orden de Compra: 21029").
+    # BUG-08: antes tomaba "oc" dentro de otras palabras ("Doc: 20123456" -> OC 201234).
+    "rx_oc": r"(?:(?<![A-Za-z])O\.?\s?C\.?|Orden\s+de\s+Compras?)(?![A-Za-z])\s*(?:N(?:ro|°|º|o)?\.?\s*)?[:#\-]?\s*(\d{2,6})(?!\d)",
 
     # ─── IMPORTES (MEJ-02) ───────────────────────────────────────────────────
     # Etiqueta + hasta 25 caracteres no numéricos (":", "$", "%", espacios) +
@@ -83,10 +85,12 @@ REGLAS_EXTRACCION = {
     "rx_iva_21": r"I\.?V\.?A\.?[^\d\n]{0,6}21(?:[,.]0{1,2})?\s*%" + _SEP + _MONTO,
     "rx_iva_105": r"I\.?V\.?A\.?[^\d\n]{0,6}10[,.]50?\s*%" + _SEP + _MONTO,
     "rx_iva_27": r"I\.?V\.?A\.?[^\d\n]{0,6}27(?:[,.]0{1,2})?\s*%" + _SEP + _MONTO,
-    "rx_percepciones": r"(?:Percepci[oó]n(?:es)?|Perc\.|IIBB|Ingresos\s*Brutos|Otros\s*Tributos|Imp(?:uestos)?\.?\s*Internos)" + _SEP + _MONTO,
+    "rx_percepciones": r"(?:Percepci[oó]n(?:es)?|Perc\.|IIBB|Ingresos\s*Brutos|Otros\s*Tributos|Imp(?:uestos)?\.?\s*Internos)" + _SEP + _MONTO + r"(?!\s*%)",  # BUG-22: no "IIBB (3.00%)"
     # Total: primero etiquetas específicas; si no hay, "Total" suelto (no "Subtotal").
     "rx_total_especifico": r"(?:Importe\s*Total|Total\s*a\s*Pagar|Total\s*Factura|Total\s*Comprobante)" + _SEP + _MONTO,
     "rx_total": r"(?<![A-Za-z])(?<!Sub\s)Total\b" + _SEP + _MONTO,
+    # Cualquier importe con 2 decimales (BUG-22: buscar el par neto / IVA cuando no hay etiquetas)
+    "rx_monto_suelto": _MONTO,
 
     # Línea de detalle: [código] descripción  cantidad  [u.medida]  precio unit.  [bonif %]  subtotal
     # Heurística (formato libre según proveedor): texto + cantidad + dos montos.

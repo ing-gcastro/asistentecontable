@@ -17,3 +17,7 @@ Formato: Contexto · Decisión · Alternativas · Consecuencias. Para agregar un
 | [0011](0011-lanzador-unico-de-python.md) | Lanzador único de Python y .venv con paquetes del sistema | Aceptado |
 | [0012](0012-no-cerrar-excel-a-la-fuerza.md) | No cerrar Excel a la fuerza | Aceptado |
 | [0013](0013-entrega-con-script-de-aplicacion.md) | Entrega de la actualización con un script de aplicación | Aceptado |
+| [0014](0014-tratamiento-facturas-visa.md) | Tratamiento de facturas VISA | Aceptado |
+| [0018](0018-clave-canonica-de-duplicados.md) | Clave canónica de duplicados y huella del PDF (BUG-10) | Aceptado |
+| [0019](0019-control-mensual-de-proveedores.md) | Control mensual del maestro de proveedores de Bejerman | Aceptado |
+| [0020](0020-excel-de-validacion-en-dos-hojas.md) | Excel de validación en dos hojas y destino único (MEJ-06) | Aceptado |

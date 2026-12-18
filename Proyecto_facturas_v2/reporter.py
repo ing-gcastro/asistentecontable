@@ -12,16 +12,19 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from config import (CACHE_DATOS_PDF, CARPETA_AUTORIZACION, CARPETA_C, CARPETAS_ETAPAS,
-                    REPORTE_DETALLADO_HTML, REPORTE_MAESTRO_HTML, REPORTE_MAX_LECTURAS_PDF,
-                    REPORTE_SECTORES_HTML)
-from estado import cargar_json, cargar_registro, guardar_json
+from config import (CACHE_DATOS_PDF, CACHE_PAGADAS_PATH, CACHE_PAGADAS_TTL_HORAS,
+                    CARPETA_AUTORIZACION, CARPETA_C, CARPETAS_ETAPAS,
+                    PROVEEDORES_CONFIRMAR_RECEPCION, PROVEEDORES_SIN_TARJETA, REPORTE_DETALLADO_HTML,
+                    REPORTE_MAESTRO_HTML, REPORTE_MAX_LECTURAS_PDF, REPORTE_SECTORES_HTML)
+from estado import bloqueo, cargar_json, cargar_registro, guardar_json
 
 HTML_SALIDA = REPORTE_MAESTRO_HTML  # alias histórico
 
@@ -50,16 +53,25 @@ def _limpiar_numero(valor):
     s = "" if valor is None else str(valor).strip()
     if s.lower() in ("nan", "none"):
         return ""
-    return s[:-2] if s.endswith(".0") else s
+    s = s[:-2] if s.endswith(".0") else s
+    if s.isdigit():
+        return str(int(s))
+    return s
 
 
-def leer_tabla_html(ruta_html):
+class ErrorLecturaReporte(Exception):
+    """El reporte existe pero no se pudo leer: NO hay que reescribirlo (se perdería el histórico)."""
+
+
+def leer_tabla_html(ruta_html, estricto=False):
     """
     Lee la tabla de un reporte generado por este módulo, SIN corromper datos:
     - todo como texto (pandas convertía "47336" en 47336.0 y rompía la detección de duplicados),
     - sin separador de miles (evita que "10.000,00" se interprete como número),
     - descarta la fila de filtros del encabezado (que volvía como una fila vacía).
     Devuelve un DataFrame vacío si el archivo no existe o no se puede leer.
+    Con estricto=True, si el archivo EXISTE pero falla la lectura lanza ErrorLecturaReporte
+    (BUG-09: antes devolvía vacío y el reporte se reescribía sin el histórico).
     """
     if not ruta_html or not os.path.exists(ruta_html):
         return pd.DataFrame()
@@ -69,9 +81,13 @@ def leer_tabla_html(ruta_html):
         tablas = pd.read_html(io.StringIO(contenido), thousands=None, keep_default_na=False,
                               converters={c: str for c in _COLS_TEXTO})
     except Exception as e:
+        if estricto:
+            raise ErrorLecturaReporte(f"No se pudo leer {ruta_html}: {e}") from e
         print(f"⚠️ No se pudo leer el reporte {os.path.basename(ruta_html)}: {e}")
         return pd.DataFrame()
     if not tablas:
+        if estricto:
+            raise ErrorLecturaReporte(f"{ruta_html} no tiene ninguna tabla")
         return pd.DataFrame()
 
     df = tablas[0]
@@ -99,20 +115,259 @@ def leer_tabla_html(ruta_html):
 
 
 def _razon_sin_prefijos(razon):
-    return re.sub(r'^(\([^)]+\)\s*)+', '', str(razon).strip().upper()).strip()
+    s = str(razon).strip().upper()
+    # Prefijos en cualquier orden y repetidos: "$12 (VISA CORPO) $12 (VISA CORPO) (MES) ..."
+    s = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+|\([^)]+\)\s*)+', '', s).strip()
+    return s
 
 
-def obtener_facturas_procesadas(ruta_html):
-    """Set de (RAZÓN SOCIAL, NRO) ya registradas en el reporte (para evitar duplicados)."""
+def normalizar_razon_comparacion(razon):
+    """Normaliza razón social para comparar duplicados (sin prefijos, puntos ni espacios dobles)."""
+    s = _razon_sin_prefijos(razon)
+    s = re.sub(r'[.,]', '', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def es_factura_duplicada(razon, nro, historial):
+    """Compara (razon, nro) contra un set histórico tolerando puntos y espacios dobles."""
+    nro_norm = _limpiar_numero(nro)
+    rs_norm = normalizar_razon_comparacion(razon)
+    if not nro_norm or len(rs_norm) < 3:
+        return False
+    for r_hist, n_hist in historial:
+        if _limpiar_numero(n_hist) != nro_norm:
+            continue
+        r_norm = normalizar_razon_comparacion(r_hist)
+        if len(r_norm) >= 3 and (r_norm in rs_norm or rs_norm in r_norm):
+            return True
+    return False
+
+
+# ─── DUPLICADOS CON CLAVE CANÓNICA (BUG-10, SDD v4 §12.4) ────────────────────
+# Un comprobante se identifica por CUIT + tipo (FC/NC/ND) + letra + punto de venta + número.
+# Las fuentes viejas (Reporte Maestro, carpetas pagadas) no tienen CUIT ni punto de venta:
+# ahí se compara la razón social completa (no "contiene") junto con el tipo y el número.
+_RX_FORMA_SOCIETARIA = re.compile(
+    r"\s+(?:S ?A ?C ?I ?F ?I ?A|S ?A ?C ?I ?F|S ?A ?I ?C|S ?A ?C ?I|S ?R ?L|S ?A ?S|S ?A ?U|S ?C ?A|S ?H|S ?A)$")
+
+
+def clave_razon(razon):
+    """
+    Razón social comparable: sin prefijos, acentos, signos ni forma societaria.
+    'ECOSAN S. A.', 'Ecosan S.A.' -> 'ECOSAN'; 'MUNRED SRL' y 'MUNRED' -> 'MUNRED'.
+    """
+    s = unicodedata.normalize("NFKD", _razon_sin_prefijos(razon))
+    s = "".join(c for c in s if not unicodedata.combining(c)).upper()
+    s = re.sub(r"\s+", " ", re.sub(r"[.,]", "", s)).strip()
+    s = _RX_FORMA_SOCIETARIA.sub("", s)
+    return re.sub(r"[^A-Z0-9]", "", s)
+
+
+def _comprobante(rs="", nro="", tipo="", cuit="", pv="", letra="", sha256="", origen=""):
+    return {
+        "rs": clave_razon(rs),
+        "nro": _limpiar_numero(nro),
+        "tipo": str(tipo or "").strip().upper(),
+        "cuit": "".join(ch for ch in str(cuit or "") if ch.isdigit()),
+        "pv": _limpiar_numero(pv),
+        "letra": str(letra or "").strip().upper(),
+        "sha256": str(sha256 or "").strip().lower(),
+        "origen": origen,
+    }
+
+
+def proveedores_con_tarjeta():
+    """
+    Historial de pagos con tarjeta por proveedor, a partir de registro_facturas.json:
+    {cuit o clave_razon: (facturas_visa, facturas_totales)}. Lo usa el Paso 1 (ADR-0014, BUG-13).
+    """
+    conteo = {}
+    for nombre, d in (cargar_registro() or {}).items():
+        if not isinstance(d, dict):
+            continue
+        es_visa = "(VISA CORPO)" in str(nombre).upper()
+        for clave in {"".join(ch for ch in str(d.get("cuit") or "") if ch.isdigit()),
+                      clave_razon(d.get("razon_social") or "")} - {""}:
+            visa, total = conteo.get(clave, (0, 0))
+            conteo[clave] = (visa + es_visa, total + 1)
+    return conteo
+
+
+def _proveedor_en(lista, cuit="", razon=""):
+    """True si el proveedor está en `lista` ({CUIT: razón social}), por CUIT o por razón social."""
+    cuit = "".join(ch for ch in str(cuit or "") if ch.isdigit())
+    if cuit and cuit in lista:
+        return True
+    clave = clave_razon(razon or "")
+    return bool(clave) and clave in {clave_razon(r) for r in lista.values()}
+
+
+def proveedor_sin_tarjeta(cuit="", razon=""):
+    """True si el proveedor está en config.PROVEEDORES_SIN_TARJETA (por CUIT o por razón social)."""
+    return _proveedor_en(PROVEEDORES_SIN_TARJETA, cuit, razon)
+
+
+def proveedor_confirma_recepcion(cuit="", razon=""):
+    """True si al proveedor se le confirma la recepción por mail (config.PROVEEDORES_CONFIRMAR_RECEPCION)."""
+    return _proveedor_en(PROVEEDORES_CONFIRMAR_RECEPCION, cuit, razon)
+
+
+def _compatibles(a, b):
+    """Campos opcionales: si los dos lo tienen, tienen que coincidir."""
+    return not (a and b and a != b)
+
+
+def obtener_indice_duplicados(ruta_html):
+    """Comprobantes ya registrados (Reporte Maestro, registro local y carpetas pagadas) para buscar_duplicado()."""
+    indice = []
+    df = leer_tabla_html(ruta_html)
+    if not df.empty and "Razón Social" in df.columns and "Nro Comprobante" in df.columns:
+        tipos = df["Tipo"] if "Tipo" in df.columns else [""] * len(df)
+        for rs, nro, tipo in zip(df["Razón Social"], df["Nro Comprobante"], tipos):
+            indice.append(_comprobante(rs, nro, tipo, origen="Reporte Maestro"))
+    for nombre, d in (cargar_registro() or {}).items():
+        if isinstance(d, dict):
+            info = parsear_nombre_aprobado(nombre)
+            indice.append(_comprobante(d.get("razon_social") or info["Razón Social"],
+                                       d.get("numero") or info["Nro Comprobante"],
+                                       d.get("tipo") or info["Tipo"], d.get("cuit"), d.get("punto_venta"),
+                                       d.get("letra"), d.get("sha256"), origen=f"registro ({nombre})"))
+    for e in sincronizar_cache_pagadas(forzar=False).values():
+        indice.append(_comprobante(e.get("Razón Social"), e.get("Nro Comprobante"), e.get("Tipo"),
+                                   origen=f"{e.get('Etapa Contable', 'archivada')} ({e.get('Archivo', '')})"))
+    return [c for c in indice if (c["nro"] and c["nro"] != "SinNumero") or c["sha256"]]
+
+
+def clasificar_duplicado(comprobante, indice):
+    """
+    Compara un comprobante contra el índice. Devuelve (nivel, origen):
+      ("seguro", ...)  mismo archivo (SHA-256), o mismo número, tipo, letra y punto de venta
+                       (cuando los dos lados los tienen) y además mismo CUIT o misma razón social.
+      ("posible", ...) mismo número y razón social parecida (una contiene a la otra, en nombres
+                       cargados a mano) o mismo emisor con otro tipo de comprobante: para revisar.
+      (None, None)     no aparece.
+    comprobante: dict con rs, nro, tipo, cuit, pv, letra, sha256 (ver _comprobante()).
+    """
+    c = comprobante if "origen" in comprobante else _comprobante(**comprobante)
+    posible = None
+    for h in indice:
+        if c["sha256"] and c["sha256"] == h["sha256"]:
+            return "seguro", f"mismo archivo ya procesado: {h['origen']}"
+        if not c["nro"] or c["nro"] == "SinNumero" or c["nro"] != h["nro"]:
+            continue
+        if not (_compatibles(c["letra"], h["letra"]) and _compatibles(c["pv"], h["pv"])):
+            continue
+        mismo_tipo = (c["tipo"] or "FC") == (h["tipo"] or "FC")
+        mismo_emisor = bool(c["cuit"] and c["cuit"] == h["cuit"]) or (len(c["rs"]) >= 3 and c["rs"] == h["rs"])
+        corto, largo = sorted((c["rs"], h["rs"]), key=len)
+        razon_parecida = len(corto) >= 5 and corto in largo
+        if mismo_emisor and mismo_tipo:
+            return "seguro", h["origen"]
+        if posible is None and (mismo_emisor or razon_parecida):
+            posible = h["origen"] if mismo_tipo else f"{h['origen']} (tipo {h['tipo'] or 'FC'})"
+    return ("posible", posible) if posible else (None, None)
+
+
+def buscar_duplicado(comprobante, indice):
+    """Origen del duplicado SEGURO (ver clasificar_duplicado) o None."""
+    nivel, origen = clasificar_duplicado(comprobante, indice)
+    return origen if nivel == "seguro" else None
+
+
+def _es_archivo_legajo_no_factura(nombre_archivo):
+    fl = nombre_archivo.lower()
+    if fl.startswith("cheque") or fl.endswith("ret.pdf") or " ret (" in fl or " ret." in fl:
+        return True
+    return bool(re.match(r"^\d{4,6}\s*-\s*", nombre_archivo))
+
+
+def sincronizar_cache_pagadas(forzar=False):
+    """
+    Indexa por nombre de archivo (sin abrir los PDFs) las facturas ya archivadas en
+    CARPETAS_ETAPAS (PAGADA / PARA PAGAR / CONTABILIZADA) y guarda el resultado en
+    CACHE_PAGADAS_PATH para reutilizarlo sin recorrer la red en cada corrida.
+    """
+    cache = cargar_json(CACHE_PAGADAS_PATH, {})
+    facturas = dict(cache.get("facturas") or {})
+    ultima_sync = cache.get("ultima_sync")
+
+    if not forzar and ultima_sync and facturas:
+        try:
+            edad_horas = (datetime.now() - datetime.fromisoformat(ultima_sync)).total_seconds() / 3600.0
+            if edad_horas < CACHE_PAGADAS_TTL_HORAS:
+                return facturas
+        except ValueError:
+            pass
+
+    alguna_carpeta = False
+    for carpeta, recursiva, etapa, nivel in CARPETAS_ETAPAS:
+        if nivel < 2:
+            continue
+        ruta_base = Path(carpeta)
+        if not ruta_base.exists():
+            continue
+        alguna_carpeta = True
+        archivos_pdf = ruta_base.rglob("*.pdf") if recursiva else ruta_base.glob("*.pdf")
+        for archivo in archivos_pdf:
+            nombre = archivo.name
+            if _es_archivo_legajo_no_factura(nombre):
+                continue
+            info = parsear_nombre_aprobado(nombre)
+            rs = str(info["Razón Social"]).strip().upper()
+            nro = _limpiar_numero(info["Nro Comprobante"])
+            if not rs or rs in ("DESCONOCIDO", "NAN", "PROVEEDOR_DESCONOCIDO") or not nro or nro == "SinNumero":
+                continue
+            clave = f"{normalizar_razon_comparacion(rs)}|{nro}"
+            prev = facturas.get(clave)
+            if not prev or nivel >= int(prev.get("Nivel", 0)):
+                facturas[clave] = {
+                    "Empresa": info["Empresa"],
+                    "Razón Social": rs,
+                    "Tipo": info["Tipo"],
+                    "Nro Comprobante": nro,
+                    "OC": info["OC"],
+                    "Información Adicional": info["Información Adicional"],
+                    "Sector": info["Sector"],
+                    "Etapa Contable": etapa,
+                    "Nivel": nivel,
+                    "Archivo": nombre,
+                    "Ruta Completa": str(archivo),
+                }
+
+    if alguna_carpeta:
+        guardar_json(CACHE_PAGADAS_PATH, {
+            "ultima_sync": datetime.now().isoformat(timespec="seconds"),
+            "facturas": facturas,
+        })
+    return facturas
+
+
+def obtener_facturas_procesadas(ruta_html, incluir_archivadas=True):
+    """Set de (RAZÓN SOCIAL, NRO) ya registradas en reporte, registro local o carpetas pagadas."""
     df = leer_tabla_html(ruta_html)
     procesadas = set()
-    if df.empty or "Razón Social" not in df.columns or "Nro Comprobante" not in df.columns:
-        return procesadas
-    for razon_raw, nro in zip(df["Razón Social"], df["Nro Comprobante"]):
-        razon = _razon_sin_prefijos(razon_raw)
-        nro = _limpiar_numero(nro)
-        if razon and nro and razon not in ("NAN", "DESCONOCIDO", "PROVEEDOR_DESCONOCIDO") and nro.upper() != "NAN":
-            procesadas.add((razon, nro))
+    if not df.empty and "Razón Social" in df.columns and "Nro Comprobante" in df.columns:
+        for razon_raw, nro in zip(df["Razón Social"], df["Nro Comprobante"]):
+            razon = _razon_sin_prefijos(razon_raw)
+            nro = _limpiar_numero(nro)
+            if razon and nro and razon not in ("NAN", "DESCONOCIDO", "PROVEEDOR_DESCONOCIDO") and nro.upper() != "NAN":
+                procesadas.add((razon, nro))
+
+    if incluir_archivadas:
+        for nombre, d in (cargar_registro() or {}).items():
+            if not isinstance(d, dict):
+                continue
+            rs = _razon_sin_prefijos(d.get("razon_social") or parsear_nombre_aprobado(nombre)["Razón Social"])
+            nro = _limpiar_numero(d.get("numero") or parsear_nombre_aprobado(nombre)["Nro Comprobante"])
+            if rs and nro and rs not in ("NAN", "DESCONOCIDO", "PROVEEDOR_DESCONOCIDO") and nro != "SinNumero":
+                procesadas.add((rs, nro))
+
+        for entry in sincronizar_cache_pagadas(forzar=False).values():
+            rs = _razon_sin_prefijos(entry.get("Razón Social", ""))
+            nro = _limpiar_numero(entry.get("Nro Comprobante", ""))
+            if rs and nro and rs not in ("NAN", "DESCONOCIDO", "PROVEEDOR_DESCONOCIDO") and nro != "SinNumero":
+                procesadas.add((rs, nro))
+
     return procesadas
 
 
@@ -227,13 +482,14 @@ def parsear_nombre_aprobado(nombre_archivo):
             sector = s
             break
 
-    m_tipo = re.search(r'\b(FC|NC|ND)\b', nombre_sin_ext, re.IGNORECASE)
+    m_tipo = re.search(r'\b(FC|FAC|NC|ND)\b', nombre_sin_ext, re.IGNORECASE)
     if m_tipo:
-        tipo = m_tipo.group(1).upper()
-        partes = re.split(r'\b' + tipo + r'\b', nombre_sin_ext, flags=re.IGNORECASE, maxsplit=1)
+        tipo_raw = m_tipo.group(1).upper()
+        tipo = "FC" if tipo_raw == "FAC" else tipo_raw
+        partes = re.split(r'\b' + tipo_raw + r'\b', nombre_sin_ext, flags=re.IGNORECASE, maxsplit=1)
 
         izquierda = partes[0].strip()
-        rs_limpia = re.sub(r'^(\([^)]+\)\s*)+', '', izquierda).strip()
+        rs_limpia = re.sub(r'^(?:\$\d+(?:[.,]\d+)?\s+|\([^)]+\)\s*)+', '', izquierda).strip()
         if rs_limpia:
             razon_social = rs_limpia
 
@@ -299,14 +555,16 @@ def _ordenar_por_fecha(df):
 
 
 def _completar_con_datos(df, lector):
-    """Rellena Fecha Emisión y Total vacíos desde registro / caché / PDF."""
+    """Rellena Fecha Emisión y Total vacíos desde registro / caché / PDF (sin abrir PDFs ya PAGADOS)."""
     for idx, row in df.iterrows():
         if row.get("Fecha Emisión") and row.get("Total"):
             continue
         nombre = row.get("Archivo", "")
         if not nombre:
             continue
-        d = lector.datos(nombre, row.get("Ruta Completa", "") or None)
+        es_pagada = str(row.get("Etapa Contable", "")).strip().upper() == "PAGADA"
+        ruta_pdf = None if es_pagada else (row.get("Ruta Completa", "") or None)
+        d = lector.datos(nombre, ruta_pdf)
         if not row.get("Fecha Emisión") and d.get("fecha_emision"):
             df.at[idx, "Fecha Emisión"] = d["fecha_emision"]
         if not row.get("Total") and d.get("total") not in (None, ""):
@@ -332,9 +590,11 @@ def _fusionar(df_lista):
     df["Nro Comprobante"] = df["Nro Comprobante"].map(_limpiar_numero).replace("", "SinNumero")
     df["_k_rs"] = df["Razón Social"].str.strip().str.upper()
     df["_k_nro"] = df["Nro Comprobante"].str.strip()
+    # BUG-10: el tipo también es parte de la clave (una NC y una FC con el mismo número son dos filas)
+    df["_k_tipo"] = df["Tipo"].str.strip().str.upper().replace("", "FC")
     df = df.replace("", pd.NA)
-    df = df.groupby(["_k_rs", "_k_nro"], sort=False, as_index=False).last()
-    return df.drop(columns=["_k_rs", "_k_nro"]).fillna("")
+    df = df.groupby(["_k_rs", "_k_tipo", "_k_nro"], sort=False, as_index=False).last()
+    return df.drop(columns=["_k_rs", "_k_tipo", "_k_nro"]).fillna("")
 
 
 # ─── REPORTE MAESTRO ─────────────────────────────────────────────────────────
@@ -370,10 +630,17 @@ def _escanear_compras():
     return pd.DataFrame(filas)
 
 
-def _buscar_etapas(rastreados):
+def _buscar_etapas(rastreados, etapas_iniciales=None):
     """Busca "gemelos" del archivo en las carpetas contables para saber su etapa."""
-    etapas = {}
+    etapas = dict(etapas_iniciales or {})
+    # Claves que aún no alcanzaron la etapa máxima PAGADA (nivel 4)
+    pendientes = {clave for clave in rastreados if clave not in etapas or etapas[clave][0] < 4}
+    if not pendientes:
+        return etapas
+
     for carpeta, recursiva, etapa, nivel in CARPETAS_ETAPAS:
+        if not pendientes:
+            break
         ruta_base = Path(carpeta)
         if not ruta_base.exists():
             continue
@@ -381,9 +648,48 @@ def _buscar_etapas(rastreados):
         for archivo in archivos_pdf:
             info = parsear_nombre_aprobado(archivo.name)
             clave = (str(info["Razón Social"]).strip().upper(), _limpiar_numero(info["Nro Comprobante"]))
-            if clave in rastreados and (clave not in etapas or nivel > etapas[clave][0]):
+            if clave in pendientes and (clave not in etapas or nivel > etapas[clave][0]):
                 etapas[clave] = (nivel, etapa, str(archivo))
+                if nivel >= 4:
+                    pendientes.discard(clave)
+                    if not pendientes:
+                        break
     return etapas
+
+
+def _filas_desde_archivadas(indice_archivadas, df_hist):
+    """Genera filas del maestro para facturas ya archivadas (PAGADA/PARA PAGAR/CONTABILIZADA) ausentes del histórico."""
+    if not indice_archivadas:
+        return pd.DataFrame()
+    hist_claves = set()
+    if df_hist is not None and not df_hist.empty and "Razón Social" in df_hist.columns and "Nro Comprobante" in df_hist.columns:
+        for r, n in zip(df_hist["Razón Social"], df_hist["Nro Comprobante"]):
+            rs = _razon_sin_prefijos(r)
+            nro = _limpiar_numero(n)
+            if rs and nro:
+                hist_claves.add((rs, nro))
+
+    filas = []
+    for entry in indice_archivadas.values():
+        rs = entry.get("Razón Social", "")
+        nro = entry.get("Nro Comprobante", "")
+        if hist_claves and es_factura_duplicada(rs, nro, hist_claves):
+            continue
+        filas.append({
+            "Fecha Carga": "",
+            "Empresa": entry.get("Empresa", "TELCOM VENTURES"),
+            "Razón Social": rs,
+            "Tipo": entry.get("Tipo", "FC"),
+            "Nro Comprobante": nro,
+            "OC": entry.get("OC", "N/A"),
+            "Información Adicional": entry.get("Información Adicional", ""),
+            "Sector": entry.get("Sector", "GENERAL"),
+            "Estado": "AUTORIZADA",
+            "Etapa Contable": entry.get("Etapa Contable", "PAGADA"),
+            "Archivo": entry.get("Archivo", ""),
+            "Ruta Completa": entry.get("Ruta Completa", ""),
+        })
+    return pd.DataFrame(filas)
 
 
 def generar_reporte_html(datos_nuevos=None, ruta_html=None, con_sectores=True):
@@ -394,8 +700,18 @@ def generar_reporte_html(datos_nuevos=None, ruta_html=None, con_sectores=True):
     ruta_html = ruta_html or REPORTE_MAESTRO_HTML
     lector = LectorDatosFactura()
     estados_por_archivo, estados_por_datos = obtener_estados_autorizacion()
+    try:
+        df_hist = leer_tabla_html(ruta_html, estricto=True)
+    except ErrorLecturaReporte as e:
+        print(f"❌ {e}. No se regenera el Reporte Maestro para no perder el histórico: "
+              f"cerralo si está abierto y volvé a correr (copia previa: {os.path.basename(ruta_html)}.bak).")
+        return None
+    # BUG-20: respeta el TTL del índice (CACHE_PAGADAS_TTL_HORAS). La etapa de cada factura igual se
+    # actualiza en cada corrida con _buscar_etapas(); antes se recorría la red dos veces.
+    indice_archivadas = sincronizar_cache_pagadas(forzar=False)
+    df_archivadas = _filas_desde_archivadas(indice_archivadas, df_hist)
 
-    df_tracked = _fusionar([leer_tabla_html(ruta_html), _escanear_compras(), _filas_desde_datos_nuevos(datos_nuevos)])
+    df_tracked = _fusionar([df_archivadas, df_hist, _escanear_compras(), _filas_desde_datos_nuevos(datos_nuevos)])
     if df_tracked.empty:
         print("⚠️ No hay datos en el histórico ni en \\Compras para mostrar.")
         if con_sectores:
@@ -405,7 +721,34 @@ def generar_reporte_html(datos_nuevos=None, ruta_html=None, con_sectores=True):
 
     rastreados = set(zip(df_tracked["Razón Social"].str.strip().str.upper(),
                          df_tracked["Nro Comprobante"].str.strip()))
-    etapas = _buscar_etapas(rastreados)
+
+    # Precargar facturas que ya alcanzaron etapa PAGADA en el histórico o están en el índice archivado
+    etapas_previas = {}
+    etapas_norm = {}
+    for entry in indice_archivadas.values():
+        nivel = int(entry.get("Nivel", 0))
+        etapa = entry.get("Etapa Contable", "PAGADA")
+        ruta = entry.get("Ruta Completa", "")
+        rs = entry.get("Razón Social", "").strip().upper()
+        nro = _limpiar_numero(entry.get("Nro Comprobante", ""))
+        if rs and nro:
+            clave_norm = (normalizar_razon_comparacion(rs), nro)
+            if clave_norm not in etapas_norm or nivel > etapas_norm[clave_norm][0]:
+                etapas_norm[clave_norm] = (nivel, etapa, ruta)
+
+    for _, row in df_tracked.iterrows():
+        rs = str(row.get("Razón Social", "")).strip().upper()
+        nro = _limpiar_numero(row.get("Nro Comprobante", ""))
+        if not rs or not nro:
+            continue
+        if str(row.get("Etapa Contable", "")).strip().upper() == "PAGADA":
+            etapas_previas[(rs, nro)] = (4, "PAGADA", str(row.get("Ruta Completa", "")))
+        else:
+            clave_norm = (normalizar_razon_comparacion(rs), nro)
+            if clave_norm in etapas_norm:
+                etapas_previas[(rs, nro)] = etapas_norm[clave_norm]
+
+    etapas = _buscar_etapas(rastreados, etapas_previas)
 
     for idx, row in df_tracked.iterrows():
         clave = (str(row["Razón Social"]).strip().upper(), str(row["Nro Comprobante"]).strip())
@@ -414,10 +757,17 @@ def generar_reporte_html(datos_nuevos=None, ruta_html=None, con_sectores=True):
             df_tracked.at[idx, "Etapa Contable"] = etapa
             df_tracked.at[idx, "Ruta Completa"] = ruta
         else:
-            df_tracked.at[idx, "Etapa Contable"] = "ENTRADA"
+            etapa = "ENTRADA"
+            df_tracked.at[idx, "Etapa Contable"] = etapa
 
         nombre_arch = str(row.get("Archivo", "")).strip()
-        estado = estados_por_archivo.get(nombre_arch) or estados_por_datos.get(clave) or "PENDIENTE"
+        estado_aut = estados_por_archivo.get(nombre_arch) or estados_por_datos.get(clave)
+        if estado_aut:
+            estado = estado_aut
+        elif etapa in ("PAGADA", "PARA PAGAR", "CONTABILIZADA"):
+            estado = str(row.get("Estado") or "").strip() or "AUTORIZADA"
+        else:
+            estado = "PENDIENTE"
         df_tracked.at[idx, "Estado"] = estado
 
     df_tracked = _completar_con_datos(df_tracked, lector)
@@ -467,14 +817,14 @@ def generar_reportes_sector(lector=None):
         df_sec = pd.DataFrame(registros)
         if df_sec.empty:
             continue
-        df_sec = _ordenar_por_fecha(df_sec.drop_duplicates(subset=["Razón Social", "Nro Comprobante"], keep="last"))
+        df_sec = _ordenar_por_fecha(df_sec.drop_duplicates(subset=["Razón Social", "Tipo", "Nro Comprobante"], keep="last"))
         _escribir_html(df_sec, os.path.join(dir_sector, "Reporte.html"), f"Reporte de Facturas - {sec}", es_sector=True)
         todos.extend(registros)
 
     df_consolidado = pd.DataFrame(todos)
     if not df_consolidado.empty:
         df_consolidado = _ordenar_por_fecha(
-            df_consolidado.drop_duplicates(subset=["Razón Social", "Nro Comprobante"], keep="last"))
+            df_consolidado.drop_duplicates(subset=["Razón Social", "Tipo", "Nro Comprobante"], keep="last"))
         _escribir_html(df_consolidado, REPORTE_SECTORES_HTML, "Reporte Consolidado por Sector", es_sector=True)
     if propio:
         lector.guardar()
@@ -626,6 +976,11 @@ def _escribir_html(df_final, ruta_html, titulo, es_sector=False):
         tmp = ruta_html + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(contenido)
+        if os.path.exists(ruta_html):
+            try:
+                shutil.copy2(ruta_html, ruta_html + ".bak")  # BUG-09: copia de la versión anterior
+            except OSError as e:
+                print(f"⚠️ No se pudo guardar la copia previa de {os.path.basename(ruta_html)}: {e}")
         os.replace(tmp, ruta_html)
         print(f"Reporte actualizado con exito en: {ruta_html} (Total registros: {len(df_final)})")
     except Exception as e:
@@ -641,7 +996,14 @@ def agregar_al_reporte_maestro(datos_nuevos, ruta_html=None):
     """
     ruta_html = ruta_html or REPORTE_MAESTRO_HTML
     df_nuevos = _filas_desde_datos_nuevos(datos_nuevos)
-    df = _fusionar([leer_tabla_html(ruta_html), df_nuevos])
+    try:
+        df_hist = leer_tabla_html(ruta_html, estricto=True)
+    except ErrorLecturaReporte as e:
+        # Las facturas ya quedaron en registro_facturas.json y en \Compras: la próxima
+        # regeneración completa las suma al maestro.
+        print(f"❌ {e}. No se actualiza el Reporte Maestro para no perder el histórico.")
+        return None
+    df = _fusionar([df_hist, df_nuevos])
     for col, defecto in (("Estado", "PENDIENTE"), ("Etapa Contable", "ENTRADA")):
         df[col] = df[col].replace("", defecto)
     df = _ordenar_por_fecha(df)
@@ -824,9 +1186,42 @@ def generar_reporte_detallado(ruta_html=None, lector=None):
         print(f"⚠️ No se pudo escribir {ruta_html}: {e}")
 
 
-def generar_todos_los_reportes():
-    generar_reporte_html()
-    generar_reporte_detallado()
+def generar_reporte_oc_antina():
+    """
+    Actualiza el reporte de Órdenes de Compra (Reporte_OC_Antina.html en OC TELCOM)
+    utilizando compras_oc/procesar_oc_telcom.py.
+    """
+    try:
+        raiz_repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ruta_script_oc = os.path.join(raiz_repo, "compras_oc", "procesar_oc_telcom.py")
+        if not os.path.exists(ruta_script_oc):
+            print(f"⚠️ Script de OC no encontrado: {ruta_script_oc}")
+            return
+        print("\n📦 Actualizando Reporte de Órdenes de Compra (OC Antina)...")
+        # Importar dinámicamente o ejecutar la función principal
+        sys.path.insert(0, os.path.join(raiz_repo, "compras_oc"))
+        import procesar_oc_telcom
+        procesar_oc_telcom.main()
+        print("✅ Reporte de OC Antina actualizado exitosamente.")
+    except Exception as e:
+        print(f"⚠️ Error actualizando Reporte de OC Antina: {e}")
+
+
+def carpeta_bloqueo_reportes():
+    """El bloqueo de reportes vive junto al Reporte Maestro (en la red): así vale entre PCs."""
+    return os.path.dirname(REPORTE_MAESTRO_HTML) or None
+
+
+def generar_todos_los_reportes(incluir_oc=True):
+    # BUG-17: el monitor, la tarea programada y el Paso 2 reescribían los mismos reportes a la vez
+    with bloqueo("reportes", carpeta_bloqueo_reportes()) as ok:
+        if not ok:
+            print("Se omite esta regeneración: otro proceso está actualizando los reportes.")
+            return
+        generar_reporte_html()
+        generar_reporte_detallado()
+        if incluir_oc:
+            generar_reporte_oc_antina()
 
 
 if __name__ == "__main__":
@@ -834,5 +1229,7 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
     if "--detallado" in sys.argv:
         generar_reporte_detallado()
+    elif "--sin-oc" in sys.argv:
+        generar_todos_los_reportes(incluir_oc=False)
     else:
-        generar_todos_los_reportes()
+        generar_todos_los_reportes(incluir_oc=True)

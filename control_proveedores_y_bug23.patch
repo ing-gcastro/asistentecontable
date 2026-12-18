@@ -1,0 +1,920 @@
+diff --git a/Proyecto_facturas_v2/config.py b/Proyecto_facturas_v2/config.py
+index 01c4bf4..5857bff 100644
+--- a/Proyecto_facturas_v2/config.py
++++ b/Proyecto_facturas_v2/config.py
+@@ -126,6 +126,27 @@ CONFIRMACION_PROVEEDOR_CC = []
+ # ─── LOGGING ─────────────────────────────────────────────────────────────────
+ LOGS_DIR = os.path.join(_RAIZ_REPO, "logs")
+ 
++# ─── CONTROL MENSUAL DE PROVEEDORES DE BEJERMAN (control_proveedores\) ──────
++# Lee Bejerman SOLO EN MODO LECTURA. Si la conexión está vacía o falla, usa el
++# último Excel exportado de CARPETA_EXPORT_BEJERMAN. Ver ADR-0019.
++# Conexión ODBC con un usuario que tenga solo el rol db_datareader. Ej.:
++#   "DRIVER={ODBC Driver 17 for SQL Server};SERVER=srv\\BEJERMAN;DATABASE=SBDA...;UID=lectura;PWD=..."
++# La contraseña va en config_local.py, nunca acá.
++BEJERMAN_SQL_CONEXION = ""
++# Un único SELECT que devuelva: codigo, razon_social, cuit, sit_iva, sit_ganancias, sit_iibb
++# (completar con los nombres reales de tablas y columnas de la consulta 1 del archivo de consultas).
++BEJERMAN_SQL_CONSULTA = ""
++CARPETA_EXPORT_BEJERMAN = os.path.join(_BASE_DATA, "bejerman_export")
++# Padrones: archivo de condición tributaria de ARCA (apellidoNombreDenominacion.zip),
++# AGIP (ARDJU*.txt o IIBB CABA.rar) y ARBA (PadronRGS*.zip). Se usa el más nuevo de cada uno.
++CARPETA_PADRONES = os.path.join(_BASE_DATA, "padrones")
++CARPETA_REPORTES_CONTROL_PROV = os.path.join(LOGS_DIR, "control_proveedores")
++# "desactivado": solo guarda la vista previa HTML en logs\control_proveedores
++# "borrador"   : deja el mail en Borradores de Outlook
++# "enviar"     : lo envía por Outlook
++CONTROL_PROV_MODO = "enviar"  # pedido por Gabriela el 18/12/2026
++CONTROL_PROV_DESTINATARIOS = ["compras@antina.com.ar"]
++
+ # ─── CONSTANTES DE NEGOCIO ───────────────────────────────────────────────────
+ MESES_ESPANOL = {
+     1: "ENERO", 2: "FEBRERO", 3: "MARZO", 4: "ABRIL",
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 984353d..48cd10f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -20,9 +20,11 @@
+ - **BUG-20** Cada regeneración de reportes recorría `Facturas a pagar` completa aunque el índice tuviera menos de `CACHE_PAGADAS_TTL_HORAS`, y el monitor de \Compras rearmaba también el reporte de OC (que no depende de \Compras). Ahora se respeta el TTL y el monitor llama `generar_todos_los_reportes(incluir_oc=False)`.
+ - **BUG-21** CPS COMUNICACIONES S.A. salía como VISA CORPO (su factura menciona VISA y se archivaron 6 así en noviembre), pero se paga por transferencia. Nueva lista `config.PROVEEDORES_SIN_TARJETA`: esos proveedores quedan siempre con `Tarjeta = NO` en el Paso 1 y el Paso 2 les quita la marca aunque se ponga `SI` a mano. ADR-0014 actualizado. Test `test_bug21_*`.
+ - **BUG-22** En facturas con columnas en pesos y en dólares (CPS COMUNICACIONES) el total salía en USD (3.627,29 en vez de 5.658.576,30) o vacío, el neto tomaba el IVA en USD y las percepciones sumaban los porcentajes ("IIBB (3.00%)"). Ahora manda el importe en letras ("Son PESOS ... con 30/100", `procesador_core.total_en_letras()`), el neto y el IVA se buscan como par que cierra con el total, y el total del QR en otra moneda se pasa a pesos con la cotización (`total_qr_en_pesos()`). Sin cambios en el resto de las facturas de PRUEBA salvo totales y netos que antes no se leían. Test `test_bug22_*`.
++- **BUG-23** Reporte de Legajos de Pago: las retenciones salían unas mil veces más chicas (el PDF trae `50,647.00` y se leía como `50,647`; ej. ERICNET liq. 66591: $160.297 figuraba como 160,30). Ahora `importe_a_float()` acepta los dos formatos, el total sale en el mismo formato que Bruto y Neto, y se guarda el detalle por impuesto (`Retenciones detalle`: Ganancias, IVA, IIBB, SUSS, Otros), que el HTML muestra debajo del total. Las liquidaciones ya indexadas se releen una sola vez en la próxima corrida. Tests `test_bug23_*`.
+ - Faltaba `pdfplumber` en `requirements.txt` (lo usa `conciliacion_visa.py`): en una instalación limpia fallaban los tests y la opción 7 del menú.
+ 
+ ### Agregado
++- **Control mensual de proveedores de Bejerman** (`ejecutar_control_proveedores.bat`, `control_proveedores/`): lee el maestro de proveedores por SQL de solo lectura o, si no hay acceso, desde el Excel exportado; lo cruza con ARCA, AGIP y ARBA (CUIT inválido o repetido, no figura en ARCA, IVA, Ganancias e IIBB mal cargados), deja un Excel y avisa por mail solo las observaciones nuevas (`CONTROL_PROV_MODO = "enviar"`, por Outlook a compras@antina.com.ar). ADR-0019. Tests `test_control_proveedores`.
+ - **Indexación liviana de facturas pagadas/archivadas en historial y Reporte Maestro** (`reporter.py`, `1_preparar_lote.py`, `procesador_core.py`, `config.py`):
+   - `sincronizar_cache_pagadas()` indexa por nombre de archivo (sin abrir los PDFs) las facturas archivadas en `CARPETAS_ETAPAS` (`PAGADA`, `PARA PAGAR`, `CONTABILIZADA`) en `cache_pagadas.json` con TTL configurable (`CACHE_PAGADAS_TTL_HORAS = 6`).
+   - `obtener_facturas_procesadas()` incorpora el historial del `Reporte_Maestro.html`, `registro_facturas.json` y `cache_pagadas.json`, con normalización tolerante a puntos y espacios dobles (`es_factura_duplicada()`), evitando que facturas abonadas meses atrás entren como `NUEVA`.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 8c95705..e1f32a1 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -19,3 +19,4 @@ Formato: Contexto · Decisión · Alternativas · Consecuencias. Para agregar un
+ | [0013](0013-entrega-con-script-de-aplicacion.md) | Entrega de la actualización con un script de aplicación | Aceptado |
+ | [0014](0014-tratamiento-facturas-visa.md) | Tratamiento de facturas VISA | Aceptado |
+ | [0018](0018-clave-canonica-de-duplicados.md) | Clave canónica de duplicados y huella del PDF (BUG-10) | Aceptado |
++| [0019](0019-control-mensual-de-proveedores.md) | Control mensual del maestro de proveedores de Bejerman | Aceptado |
+diff --git a/tesoreria_pagos/indexar_legajos_pago.py b/tesoreria_pagos/indexar_legajos_pago.py
+index 22d92f3..4aa9568 100644
+--- a/tesoreria_pagos/indexar_legajos_pago.py
++++ b/tesoreria_pagos/indexar_legajos_pago.py
+@@ -26,6 +26,39 @@ CARPETAS_LEGAJOS = [
+ 
+ HTML_SALIDA = r"\\10.10.10.210\AyF_Trabajoadistancia\Facturas a pagar\Reporte_Legajos_Pago.html"
+ 
++def importe_a_float(texto):
++    """Convierte un importe con separadores en cualquiera de los dos formatos (1,234.56 o 1.234,56).
++
++    El separador decimal es el último de los dos que aparece; con uno solo, es decimal si lo siguen 1 o 2 dígitos.
++    """
++    t = re.sub(r"[^\d,\.\-]", "", str(texto or ""))
++    if not re.search(r"\d", t):
++        return None
++    if "," in t and "." in t:
++        dec = "," if t.rfind(",") > t.rfind(".") else "."
++    elif "," in t or "." in t:
++        sep = "," if "," in t else "."
++        dec = sep if len(t) - t.rfind(sep) - 1 in (1, 2) and t.count(sep) == 1 else None
++    else:
++        dec = None
++    miles = {",": ".", ".": ","}.get(dec) if dec else None
++    if miles:
++        t = t.replace(miles, "")
++    if dec:
++        t = t.replace(dec, ".")
++    else:
++        t = t.replace(",", "").replace(".", "")
++    try:
++        return float(t)
++    except ValueError:
++        return None
++
++
++def formatear_importe(valor):
++    """Mismo formato que el Total Bruto y el Total Neto del PDF: 1,234.56."""
++    return f"{valor:,.2f}"
++
++
+ def parsear_liquidacion_pdf(ruta_pdf):
+     """Lee y extrae la información estructurada del PDF de Liquidación de Pago."""
+     try:
+@@ -135,21 +168,22 @@ def parsear_liquidacion_pdf(ruta_pdf):
+         if m_neto:
+             neto_str = m_neto.group(1)
+ 
+-        # Sumar todas las retenciones presentes
+-        ret_Ganancias = re.search(r'Retenciones\s*Ganancias\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+-        ret_IVA = re.search(r'Retenciones\s*I\.V\.A\.\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+-        ret_IIBB = re.search(r'Retenciones\s*Ing\.?\s*Brutos\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+-        ret_SUSS = re.search(r'Retenciones\s*Seg\.?\s*Social\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+-        ret_Otros = re.search(r'Retenciones\s*Otros\s*:\s*\n?\s*\$\s*([\d\.,]+)', texto_pagina1)
+-
+-        tot_ret_val = 0.0
+-        for r_m in [ret_Ganancias, ret_IVA, ret_IIBB, ret_SUSS, ret_Otros]:
+-            if r_m:
+-                v_str = r_m.group(1).replace(".", "").replace(",", ".")
+-                try: tot_ret_val += float(v_str)
+-                except: pass
++        # Retenciones por impuesto (BUG-23: los importes vienen como 1,234.56 y se leían como 1.234,56)
++        patrones_ret = {
++            "Ganancias": r'Retenciones\s*Ganancias\s*:\s*\n?\s*\$\s*([\d\.,]+)',
++            "IVA": r'Retenciones\s*I\.V\.A\.\s*:\s*\n?\s*\$\s*([\d\.,]+)',
++            "IIBB": r'Retenciones\s*Ing\.?\s*Brutos\s*:\s*\n?\s*\$\s*([\d\.,]+)',
++            "SUSS": r'Retenciones\s*Seg\.?\s*Social\s*:\s*\n?\s*\$\s*([\d\.,]+)',
++            "Otros": r'Retenciones\s*Otros\s*:\s*\n?\s*\$\s*([\d\.,]+)',
++        }
++        detalle_ret = {}
++        for impuesto, patron in patrones_ret.items():
++            r_m = re.search(patron, texto_pagina1)
++            valor = importe_a_float(r_m.group(1)) if r_m else None
++            detalle_ret[impuesto] = round(valor, 2) if valor is not None else 0.0
++        tot_ret_val = sum(detalle_ret.values())
+ 
+-        retenciones_str = f"{tot_ret_val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if tot_ret_val > 0 else "0,00"
++        retenciones_str = formatear_importe(tot_ret_val)
+ 
+         # 7. Medio de Pago / Banco
+         banco = "N/A"
+@@ -165,6 +199,7 @@ def parsear_liquidacion_pdf(ruta_pdf):
+             "CUIT": cuit_prov,
+             "Total Bruto": bruto_str if bruto_str else "0.00",
+             "Retenciones": retenciones_str,
++            "Retenciones detalle": detalle_ret,
+             "Total Neto": neto_str if neto_str else "0.00",
+             "Banco": banco,
+             "Comprobantes": comprobantes,
+@@ -228,7 +263,10 @@ def generar_reporte_legajos():
+ 
+                     # Verificar si ya está en caché con mismo mtime y size (ahorro de transferencia de red)
+                     cached_entry = cache.get(ruta_pdf)
+-                    if cached_entry and cached_entry.get("mtime") == mtime and cached_entry.get("size") == size:
++                    # Las liquidaciones indexadas antes de BUG-23 no tienen el detalle por impuesto: se releen una vez
++                    cache_vigente = not (cached_entry and cached_entry.get("es_liq") and cached_entry.get("data")
++                                         and "Retenciones detalle" not in cached_entry["data"])
++                    if cached_entry and cache_vigente and cached_entry.get("mtime") == mtime and cached_entry.get("size") == size:
+                         if cached_entry.get("es_liq") and cached_entry.get("data"):
+                             registros.append(cached_entry["data"])
+                         desde_cache += 1
+@@ -362,6 +400,11 @@ def _escribir_html_legajos(df, ruta_salida):
+             
+         comps_str = "<br>".join(comps_txt) if comps_txt else "<span class='text-muted'>Sin detalle</span>"
+         
++        # Detalle de retenciones por impuesto debajo del total (BUG-23)
++        detalle = row.get('Retenciones detalle') if isinstance(row.get('Retenciones detalle'), dict) else {}
++        det_txt = "<br>".join(f"{k}: {formatear_importe(v)}" for k, v in detalle.items() if v)
++        ret_celda = f"{row['Retenciones']}" + (f"<br><small class='text-muted'>{det_txt}</small>" if det_txt else "")
++
+         ruta_legajo = str(row['Ruta Legajo'])
+         nombre_carpeta_legajo = os.path.basename(ruta_legajo)
+         ruta_link = f'<a href="file:///{ruta_legajo.replace("#", "%23")}" target="_blank" class="text-decoration-none" title="Abrir carpeta legajo">📁 {nombre_carpeta_legajo}</a>'
+@@ -375,7 +418,7 @@ def _escribir_html_legajos(df, ruta_salida):
+                         <td style="font-family: monospace;">{row['CUIT']}</td>
+                         <td><div class="comp-list">{comps_str}</div></td>
+                         <td class="text-end fw-bold text-dark">{row['Total Bruto']}</td>
+-                        <td class="text-end text-danger">{row['Retenciones']}</td>
++                        <td class="text-end text-danger">{ret_celda}</td>
+                         <td class="text-end fw-bold text-success">{row['Total Neto']}</td>
+                         <td><small>{row['Banco']}</small></td>
+                         <td style="font-size: 0.75rem; word-break: break-all;">{ruta_link}</td>
+diff --git a/control_proveedores/control_proveedores.py b/control_proveedores/control_proveedores.py
+new file mode 100644
+index 0000000..1e38fef
+--- /dev/null
++++ b/control_proveedores/control_proveedores.py
+@@ -0,0 +1,452 @@
++# -*- coding: utf-8 -*-
++"""
++control_proveedores.py — Control mensual del maestro de proveedores de Bejerman.
++
++Lee los proveedores de Bejerman (SQL de SOLO LECTURA o, si no hay acceso, el
++último Excel exportado), los cruza con los padrones oficiales y avisa por mail
++qué proveedores están mal cargados.
++
++Controles:
++  - CUIT inválido (largo o dígito verificador) y CUIT repetido.
++  - CUIT que no figura en el padrón de condición tributaria de ARCA.
++  - Situación de IVA y de Ganancias distinta de la que informa ARCA.
++  - Situación de IIBB distinta de la que surge de los padrones de AGIP y ARBA.
++
++Uso:
++  python control_proveedores.py              # corre el control y avisa según CONTROL_PROV_MODO
++  python control_proveedores.py --excel X    # fuerza leer los proveedores desde el Excel X
++  python control_proveedores.py --sin-aviso  # solo genera el Excel del reporte
++
++Todas las rutas y opciones están en Proyecto_facturas_v2/config.py (bloque
++"CONTROL DE PROVEEDORES"). Diseño: docs/adr/0019-control-mensual-de-proveedores.md
++"""
++import argparse
++import glob
++import html
++import io
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import unicodedata
++import zipfile
++from datetime import datetime
++
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Proyecto_facturas_v2"))
++import config  # noqa: E402
++
++# ─── Códigos de Bejerman (instructivo "Cómo inicializar / importar proveedores") ──
++IVA_BEJ = {1: "Inscripto", 2: "No Inscripto", 4: "No Responsable", 5: "Exento", 6: "Responsable Monotributo", 7: "Sujeto No Categorizado"}
++GAN_BEJ = {1: "Inscripto", 2: "No Inscripto", 3: "No Alcanzado", 4: "Exento"}
++IIBB_BEJ = {1: "Inscripto Jurisdicción Local", 2: "Inscripto Convenio Multilateral", 3: "No Inscripto", 4: "No Alcanzado",
++            5: "Exento", 7: "Sta. Fe - No Inscripto Obligado", 8: "Sta. Fe - No Inscripto No Obligado", 9: "Régimen Simplificado"}
++
++COLUMNAS = ["codigo", "razon_social", "cuit", "sit_iva", "sit_ganancias", "sit_iibb"]
++# Encabezados aceptados en el Excel exportado (se comparan sin tildes ni mayúsculas)
++SINONIMOS = {
++    "codigo": ["codigo de proveedor", "codigo", "cod proveedor", "prov codigo", "cuenta"],
++    "razon_social": ["razon social", "prov razon social", "proveedor", "nombre"],
++    "cuit": ["cuit", "prov cuit", "nro documento", "numero de documento", "documento"],
++    "sit_iva": ["situacion de iva", "situacion iva codigo", "sit iva", "iva"],
++    "sit_ganancias": ["situacion de ganancias", "sit ganancias codigo", "sit ganancias", "ganancias"],
++    "sit_iibb": ["sit iibb", "sit iibb codigo", "situacion iibb", "situacion de iibb", "iibb"],
++}
++PALABRAS_PROHIBIDAS_SQL = r"\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|DENY|INTO|BACKUP|RESTORE|DBCC|OPENROWSET|OPENQUERY|SP_\w+|XP_\w+)\b"
++
++
++def _cfg(nombre, defecto=None):
++    return getattr(config, nombre, defecto)
++
++
++def _norm(s):
++    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
++    return re.sub(r"[^a-z0-9]+", " ", s).strip()
++
++
++def _cuit(v):
++    if v is None:
++        return ""
++    if isinstance(v, float) and v.is_integer():
++        v = int(v)
++    return re.sub(r"\D", "", str(v))
++
++
++def _entero(v):
++    try:
++        return int(float(str(v).strip()))
++    except (TypeError, ValueError):
++        return None
++
++
++def cuit_valido(c):
++    """Largo 11 y dígito verificador correcto (módulo 11)."""
++    if len(c) != 11 or not c.isdigit():
++        return False
++    pesos = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]
++    r = 11 - sum(int(c[i]) * pesos[i] for i in range(10)) % 11
++    r = 0 if r == 11 else r
++    return r == int(c[10]) or (r == 10 and c[10] in "49")
++
++
++# ─── LECTURA DE PROVEEDORES ─────────────────────────────────────────────────
++def validar_consulta_solo_lectura(sql):
++    """Acepta solo un SELECT (o WITH ... SELECT) sin sentencias que escriban."""
++    limpio = re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql or "", flags=re.S).strip()
++    if not re.match(r"^(SELECT|WITH)\b", limpio, flags=re.I):
++        raise ValueError("La consulta de Bejerman tiene que empezar con SELECT o WITH.")
++    if ";" in limpio.rstrip(";"):
++        raise ValueError("La consulta de Bejerman no puede tener más de una sentencia.")
++    m = re.search(PALABRAS_PROHIBIDAS_SQL, limpio, flags=re.I)
++    if m:
++        raise ValueError(f"La consulta de Bejerman tiene una palabra no permitida en modo lectura: {m.group(0)}")
++    return limpio.rstrip(";")
++
++
++def leer_proveedores_sql(conexion, consulta):
++    import pyodbc  # import tardío: solo hace falta si se usa SQL
++    sql = validar_consulta_solo_lectura(consulta)
++    cn = pyodbc.connect(conexion, autocommit=True, readonly=True, timeout=30)
++    try:
++        cur = cn.cursor()
++        cur.execute("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED")
++        cur.execute(sql)
++        nombres = [c[0].lower() for c in cur.description]
++        faltan = [c for c in COLUMNAS if c not in nombres]
++        if faltan:
++            raise ValueError(f"La consulta de Bejerman no devuelve las columnas: {', '.join(faltan)}")
++        return [dict(zip(nombres, fila)) for fila in cur.fetchall()]
++    finally:
++        cn.close()
++
++
++def _mapear_encabezados(encabezados):
++    idx = {}
++    normalizados = [_norm(h) for h in encabezados]
++    for col, opciones in SINONIMOS.items():
++        for op in opciones:
++            if op in normalizados and normalizados.index(op) not in idx.values():
++                idx[col] = normalizados.index(op)
++                break
++    return idx
++
++
++def leer_proveedores_excel(ruta):
++    import pandas as pd
++    hoja = pd.read_excel(ruta, sheet_name=None, dtype=str)
++    nombre = next((h for h in hoja if _norm(h) == "proveedores"), next(iter(hoja)))
++    df = hoja[nombre]
++    idx = _mapear_encabezados(list(df.columns))
++    faltan = [c for c in ("razon_social", "cuit", "sit_iva") if c not in idx]
++    if faltan:
++        raise ValueError(f"El Excel {os.path.basename(ruta)} no tiene las columnas: {', '.join(faltan)}")
++    filas = []
++    for _, r in df.iterrows():
++        fila = {c: (r.iloc[idx[c]] if c in idx else None) for c in COLUMNAS}
++        if not str(fila.get("razon_social") or "").strip() or str(fila.get("razon_social")) == "nan":
++            continue
++        filas.append(fila)
++    return filas
++
++
++def ultimo_excel(carpeta):
++    archivos = [a for a in glob.glob(os.path.join(carpeta or "", "*.xls*")) if not os.path.basename(a).startswith("~$")]
++    return max(archivos, key=os.path.getmtime) if archivos else None
++
++
++def leer_proveedores(excel_forzado=None):
++    """Devuelve (proveedores, origen). SQL primero; si falla o no está configurado, el Excel."""
++    if excel_forzado:
++        return leer_proveedores_excel(excel_forzado), f"Excel {excel_forzado}"
++    conexion, consulta = _cfg("BEJERMAN_SQL_CONEXION"), _cfg("BEJERMAN_SQL_CONSULTA")
++    motivo = "SQL no configurado"
++    if conexion and consulta:
++        try:
++            return leer_proveedores_sql(conexion, consulta), "SQL de Bejerman (solo lectura)"
++        except Exception as e:  # sin acceso, sin driver, consulta inválida
++            motivo = f"SQL no disponible ({e})"
++    ruta = ultimo_excel(_cfg("CARPETA_EXPORT_BEJERMAN"))
++    if not ruta:
++        raise FileNotFoundError(f"{motivo} y no hay Excel exportado en {_cfg('CARPETA_EXPORT_BEJERMAN')}")
++    print(f"   ⚠️ {motivo}: se usa el Excel {os.path.basename(ruta)}")
++    return leer_proveedores_excel(ruta), f"Excel {os.path.basename(ruta)} ({motivo})"
++
++
++# ─── PADRONES ───────────────────────────────────────────────────────────────
++def _abrir_textos(ruta, patron):
++    """Genera (nombre, stream de texto) de los TXT que coinciden con el patrón, desde .txt, .zip o .rar."""
++    ext = os.path.splitext(ruta)[1].lower()
++    if ext == ".txt":
++        if re.search(patron, os.path.basename(ruta), re.I):
++            yield os.path.basename(ruta), open(ruta, encoding="latin-1", newline="")
++        return
++    if ext == ".zip":
++        z = zipfile.ZipFile(ruta)
++        for n in z.namelist():
++            if re.search(patron, os.path.basename(n), re.I):
++                yield n, io.TextIOWrapper(z.open(n), encoding="latin-1", newline="")
++        return
++    if ext == ".rar":
++        destino = tempfile.mkdtemp(prefix="padron_")
++        try:
++            for cmd in (["tar", "-xf", ruta, "-C", destino], ["7z", "x", "-y", f"-o{destino}", ruta]):
++                try:
++                    subprocess.run(cmd, check=True, capture_output=True, timeout=600)
++                    break
++                except (OSError, subprocess.SubprocessError):
++                    continue
++            txts = [t for t in glob.glob(os.path.join(destino, "**", "*.txt"), recursive=True) + glob.glob(os.path.join(destino, "**", "*.TXT"), recursive=True)]
++            if not txts:
++                raise RuntimeError(f"No se pudo descomprimir {os.path.basename(ruta)}: descomprimilo a mano en la misma carpeta")
++            for t in sorted(set(txts)):
++                if re.search(patron, os.path.basename(t), re.I):
++                    with open(t, encoding="latin-1", newline="") as f:
++                        yield os.path.basename(t), f
++        finally:
++            shutil.rmtree(destino, ignore_errors=True)
++
++
++def _archivo_mas_nuevo(carpeta, patron_nombre):
++    cands = [a for a in glob.glob(os.path.join(carpeta or "", "*")) if re.search(patron_nombre, os.path.basename(a), re.I)
++             and os.path.splitext(a)[1].lower() in (".txt", ".zip", ".rar")]
++    return max(cands, key=os.path.getmtime) if cands else None
++
++
++def leer_padron_arca(ruta, cuits):
++    """Archivo de condición tributaria de ARCA (con o sin denominación). {cuit: (gan, iva, mono, emp)}."""
++    out = {}
++    for _, f in _abrir_textos(ruta, r"."):
++        for linea in f:
++            c = linea[:11]
++            if c in cuits:
++                resto = linea.rstrip("\r\n")
++                # con denominación: 11 + 30 de nombre; sin denominación: 11
++                cod = resto[41:51] if len(resto) >= 51 else resto[11:21]
++                out[c] = {"gan": cod[0:2], "iva": cod[2:4], "mono": cod[4:6].strip(), "emp": cod[7:8]}
++    return out
++
++
++def leer_padron_agip(ruta, cuits):
++    """Padrón de regímenes generales AGIP (ARDJU008). {cuit: {tipo, percepcion, retencion}}."""
++    out = {}
++    for _, f in _abrir_textos(ruta, r"ARDJU|\.txt$"):
++        for linea in f:
++            p = linea.rstrip("\r\n").split(";")
++            if len(p) > 8 and p[3] in cuits:
++                out[p[3]] = {"tipo": p[4], "percepcion": p[7], "retencion": p[8]}
++    return out
++
++
++def leer_padron_arba(ruta, cuits):
++    """Padrón RGS de ARBA (PadronRGSPer / PadronRGSRet). {cuit: {tipo, percepcion, retencion}}."""
++    out = {}
++    for nombre, f in _abrir_textos(ruta, r"PadronRGS(Per|Ret)"):
++        clave = "percepcion" if re.search(r"Per", nombre, re.I) else "retencion"
++        for linea in f:
++            p = linea.rstrip("\r\n").split(";")
++            if len(p) > 8 and p[4] in cuits:
++                d = out.setdefault(p[4], {"tipo": p[5]})
++                d[clave] = p[8]
++    return out
++
++
++# ─── CONTROLES ──────────────────────────────────────────────────────────────
++def esperado_arca(a):
++    """Situación de IVA y Ganancias (códigos Bejerman) que corresponde según ARCA."""
++    mono = a["iva"] == "NI" and a["mono"] not in ("", "NI")
++    if mono:
++        iva = 6
++    else:
++        iva = {"AC": 1, "EX": 5, "XN": 5, "NA": 4, "AN": 4, "NI": 2}.get(a["iva"])
++    gan = 3 if mono else {"AC": 1, "NI": 2, "EX": 4, "NC": 3}.get(a["gan"])
++    return iva, gan
++
++
++def esperado_iibb(agip, arba):
++    tipos = {x.get("tipo") for x in (agip, arba) if x}
++    if "C" in tipos:
++        return 2
++    if "D" in tipos:
++        return 1
++    return None
++
++
++def controlar(proveedores, arca, agip, arba):
++    """Devuelve la lista de observaciones. Cada una: proveedor, control, valor cargado, valor esperado, gravedad."""
++    obs = []
++    vistos = {}
++    for p in proveedores:
++        c = _cuit(p.get("cuit"))
++        base = {"codigo": str(p.get("codigo") or "").strip(), "razon_social": str(p.get("razon_social") or "").strip(), "cuit": c}
++
++        def nota(control, cargado, esperado, gravedad, fuente=""):
++            obs.append({**base, "control": control, "cargado": cargado, "esperado": esperado, "gravedad": gravedad, "fuente": fuente})
++
++        if c in ("", "0"):
++            nota("Sin CUIT", c or "(vacío)", "CUIT de 11 dígitos, o CUIT país si es del exterior", "Revisar")
++            continue
++        if not cuit_valido(c):
++            nota("CUIT inválido", c, "11 dígitos con dígito verificador correcto", "Error")
++            continue
++        if c in vistos:
++            nota("CUIT repetido", c, f"un solo proveedor por CUIT (también está en {vistos[c]})", "Error")
++        vistos.setdefault(c, base["codigo"] or base["razon_social"])
++
++        iva, gan, iib = _entero(p.get("sit_iva")), _entero(p.get("sit_ganancias")), _entero(p.get("sit_iibb"))
++        a = arca.get(c)
++        if a is None:
++            nota("No figura en el padrón de ARCA", "-", "pedir constancia de inscripción (puede estar dada de baja)", "Revisar", "ARCA")
++        else:
++            e_iva, e_gan = esperado_arca(a)
++            if e_iva and iva != e_iva:
++                nota("Situación de IVA", f"{iva} - {IVA_BEJ.get(iva, '?')}", f"{e_iva} - {IVA_BEJ[e_iva]}", "Error", f"ARCA (IVA {a['iva']}, monotributo {a['mono'] or '-'})")
++            if e_gan and gan is not None and gan != e_gan:
++                nota("Situación de Ganancias", f"{gan} - {GAN_BEJ.get(gan, '?')}", f"{e_gan} - {GAN_BEJ[e_gan]}", "Error", f"ARCA (Ganancias {a['gan']})")
++        e_iib = esperado_iibb(agip.get(c), arba.get(c))
++        if iib is not None:
++            if e_iib and iib != e_iib and iib not in (5, 9):
++                nota("Situación de IIBB", f"{iib} - {IIBB_BEJ.get(iib, '?')}", f"{e_iib} - {IIBB_BEJ[e_iib]}", "Error", "Padrones AGIP / ARBA")
++            elif not e_iib and iib in (1, 2) and (agip or arba):
++                nota("IIBB: no figura en los padrones", f"{iib} - {IIBB_BEJ.get(iib, '?')}", "confirmar inscripción (CM05 o constancia local)", "Revisar", "Padrones AGIP / ARBA")
++    return obs
++
++
++# ─── SALIDAS ────────────────────────────────────────────────────────────────
++def _clave(o):
++    return f"{o['cuit']}|{o['codigo']}|{o['control']}|{o['cargado']}"
++
++
++def marcar_nuevas(obs, ruta_estado):
++    previas = set()
++    if ruta_estado and os.path.exists(ruta_estado):
++        try:
++            with open(ruta_estado, encoding="utf-8") as f:
++                previas = set(json.load(f).get("claves", []))
++        except (OSError, ValueError):
++            previas = set()
++    for o in obs:
++        o["nueva"] = "Sí" if _clave(o) not in previas else "No"
++    if ruta_estado:
++        os.makedirs(os.path.dirname(ruta_estado), exist_ok=True)
++        with open(ruta_estado, "w", encoding="utf-8") as f:
++            json.dump({"fecha": datetime.now().isoformat(timespec="seconds"), "claves": sorted(_clave(o) for o in obs)}, f, ensure_ascii=False, indent=1)
++    return obs
++
++
++def guardar_excel(obs, resumen, carpeta):
++    import pandas as pd
++    os.makedirs(carpeta, exist_ok=True)
++    ruta = os.path.join(carpeta, f"control_proveedores_{datetime.now():%Y%m%d_%H%M}.xlsx")
++    cols = ["nueva", "gravedad", "control", "codigo", "razon_social", "cuit", "cargado", "esperado", "fuente"]
++    nombres = ["Nueva", "Gravedad", "Control", "Código", "Razón social", "CUIT", "Cargado en Bejerman", "Debería ser", "Fuente"]
++    df = pd.DataFrame(obs, columns=cols) if obs else pd.DataFrame(columns=cols)
++    df = df.sort_values(["nueva", "gravedad", "control"], ascending=[False, True, True])
++    df.columns = nombres
++    with pd.ExcelWriter(ruta, engine="openpyxl") as w:
++        pd.DataFrame(list(resumen.items()), columns=["Dato", "Valor"]).to_excel(w, sheet_name="Resumen", index=False)
++        df.to_excel(w, sheet_name="Observaciones", index=False)
++        for ws in w.sheets.values():
++            for col in ws.columns:
++                ws.column_dimensions[col[0].column_letter].width = min(70, max(10, max(len(str(c.value or "")) for c in col[:300]) + 2))
++            ws.freeze_panes = "A2"
++    return ruta
++
++
++def construir_email(obs, resumen):
++    nuevas = [o for o in obs if o.get("nueva") == "Sí"]
++    asunto = f"Control de proveedores Bejerman - {len(nuevas)} observación(es) nueva(s) - {datetime.now():%d/%m/%Y}"
++    filas = "".join(
++        f"<tr><td>{html.escape(o['gravedad'])}</td><td>{html.escape(o['control'])}</td><td>{html.escape(o['codigo'])}</td>"
++        f"<td><b>{html.escape(o['razon_social'])}</b></td><td>{html.escape(o['cuit'])}</td>"
++        f"<td>{html.escape(str(o['cargado']))}</td><td>{html.escape(str(o['esperado']))}</td></tr>"
++        for o in sorted(nuevas, key=lambda x: (x["gravedad"], x["control"]))[:200])
++    extra = "<p>Se muestran las primeras 200; el resto está en el Excel adjunto.</p>" if len(nuevas) > 200 else ""
++    datos = "".join(f"<li>{html.escape(k)}: <b>{html.escape(str(v))}</b></li>" for k, v in resumen.items())
++    cuerpo = f"""<html><body style="font-family:Segoe UI,Arial,sans-serif;font-size:13px">
++<p>Resultado del control del maestro de proveedores de Bejerman.</p><ul>{datos}</ul>
++<table cellpadding="5" cellspacing="0" border="1" style="border-collapse:collapse;border-color:#ccc">
++<tr style="background:#0d6efd;color:#fff"><th>Gravedad</th><th>Control</th><th>Código</th><th>Proveedor</th><th>CUIT</th><th>Cargado</th><th>Debería ser</th></tr>
++{filas}</table>{extra}
++<p style="color:#777">Generado por el Asistente Contable. Solo lee Bejerman: las correcciones se hacen a mano en el sistema.</p>
++</body></html>"""
++    return asunto, cuerpo
++
++
++def avisar(obs, resumen, ruta_excel, modo=None):
++    modo = (modo or _cfg("CONTROL_PROV_MODO", "desactivado")).lower()
++    nuevas = [o for o in obs if o.get("nueva") == "Sí"]
++    if not nuevas:
++        print("   ✅ Sin observaciones nuevas: no se manda aviso.")
++        return "sin_novedades"
++    asunto, cuerpo = construir_email(obs, resumen)
++    destinatarios = [d for d in (_cfg("CONTROL_PROV_DESTINATARIOS") or []) if d]
++    if modo not in ("borrador", "enviar") or not destinatarios:
++        carpeta = os.path.join(_cfg("LOGS_DIR"), "control_proveedores")
++        os.makedirs(carpeta, exist_ok=True)
++        ruta = os.path.join(carpeta, f"aviso_{datetime.now():%Y%m%d_%H%M%S}.html")
++        with open(ruta, "w", encoding="utf-8") as f:
++            f.write(f"<!-- Asunto: {html.escape(asunto)} -->\n{cuerpo}")
++        print(f"   ✉️  Aviso desactivado o sin destinatarios: vista previa en {ruta}")
++        return "preview"
++    import win32com.client  # import tardío: solo Windows con Outlook
++    mail = win32com.client.Dispatch("Outlook.Application").CreateItem(0)
++    mail.To = "; ".join(destinatarios)
++    mail.Subject = asunto
++    mail.HTMLBody = cuerpo
++    mail.Attachments.Add(ruta_excel)
++    if modo == "enviar":
++        mail.Send()
++    else:
++        mail.Save()
++    print(f"   ✉️  Aviso {'enviado' if modo == 'enviar' else 'guardado en Borradores'} para {', '.join(destinatarios)}")
++    return modo
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser(description="Control mensual de proveedores de Bejerman")
++    ap.add_argument("--excel", help="leer los proveedores desde este Excel en vez de SQL")
++    ap.add_argument("--sin-aviso", action="store_true", help="no mandar el aviso por mail")
++    ap.add_argument("--sin-pausa", action="store_true", help=argparse.SUPPRESS)  # lo usa el .bat
++    args = ap.parse_args(argv)
++
++    print("🔎 Control de proveedores de Bejerman")
++    proveedores, origen = leer_proveedores(args.excel)
++    cuits = {_cuit(p.get("cuit")) for p in proveedores} - {"", "0"}
++    print(f"   {len(proveedores)} proveedores leídos desde {origen}")
++
++    carpeta = _cfg("CARPETA_PADRONES")
++    usados = {}
++    padrones = {}
++    for nombre, patron, lector in (("ARCA", r"apellidoNombreDenominacion|condicion", leer_padron_arca),
++                                   ("AGIP", r"ARDJU|IIBB CABA|AGIP", leer_padron_agip),
++                                   ("ARBA", r"PadronRGS", leer_padron_arba)):
++        ruta = _archivo_mas_nuevo(carpeta, patron)
++        if not ruta:
++            print(f"   ⚠️ No hay padrón de {nombre} en {carpeta}: ese control se saltea")
++            padrones[nombre] = {}
++            usados[f"Padrón {nombre}"] = "no encontrado"
++            continue
++        padrones[nombre] = lector(ruta, cuits)
++        usados[f"Padrón {nombre}"] = f"{os.path.basename(ruta)} ({datetime.fromtimestamp(os.path.getmtime(ruta)):%d/%m/%Y})"
++        print(f"   {nombre}: {len(padrones[nombre])} proveedores encontrados en {os.path.basename(ruta)}")
++
++    obs = controlar(proveedores, padrones["ARCA"], padrones["AGIP"], padrones["ARBA"])
++    estado = os.path.join(_cfg("LOGS_DIR"), "control_proveedores", "ultimo_control.json")
++    marcar_nuevas(obs, estado)
++    resumen = {"Fecha": f"{datetime.now():%d/%m/%Y %H:%M}", "Origen de los proveedores": origen,
++               "Proveedores controlados": len(proveedores), **usados,
++               "Observaciones": len(obs), "Observaciones nuevas": sum(o["nueva"] == "Sí" for o in obs),
++               "Errores": sum(o["gravedad"] == "Error" for o in obs)}
++    ruta_excel = guardar_excel(obs, resumen, _cfg("CARPETA_REPORTES_CONTROL_PROV") or os.path.join(_cfg("LOGS_DIR"), "control_proveedores"))
++    print(f"   📄 Reporte: {ruta_excel}")
++    if not args.sin_aviso:
++        avisar(obs, resumen, ruta_excel)
++    return 0
++
++
++if __name__ == "__main__":
++    if hasattr(sys.stdout, "reconfigure"):
++        sys.stdout.reconfigure(encoding="utf-8")
++    sys.exit(main())
+diff --git a/ejecutar_control_proveedores.bat b/ejecutar_control_proveedores.bat
+new file mode 100644
+index 0000000..4fb077b
+--- /dev/null
++++ b/ejecutar_control_proveedores.bat
+@@ -0,0 +1,9 @@
++@echo off
++chcp 65001 >nul
++title Control mensual de proveedores de Bejerman
++call "%~dp0scripts\_python.bat" || (pause & exit /b 1)
++cd /d "%~dp0control_proveedores"
++"%PY%" control_proveedores.py %*
++set "_RC=%ERRORLEVEL%"
++if not "%~1"=="--sin-pausa" pause
++exit /b %_RC%
+diff --git a/docs/adr/0019-control-mensual-de-proveedores.md b/docs/adr/0019-control-mensual-de-proveedores.md
+new file mode 100644
+index 0000000..c60569c
+--- /dev/null
++++ b/docs/adr/0019-control-mensual-de-proveedores.md
+@@ -0,0 +1,27 @@
++# ADR-0019: Control mensual del maestro de proveedores de Bejerman
++
++- **Estado:** Aceptado
++- **Fecha:** 2026-12-18
++
++## Contexto
++En Bejerman la carga manual de proveedores casi no valida: se pueden cargar dos proveedores con el mismo CUIT, CUIT con dígito verificador incorrecto o situaciones de IVA, Ganancias e IIBB que no coinciden con ARCA y los padrones de AGIP y ARBA. Un error así hace calcular mal las retenciones y percepciones. Hay acceso al SQL Server de Bejerman, pero no siempre, y modificar la base sin pasar por la aplicación no está soportado por el proveedor.
++
++## Decisión
++- Nuevo módulo `control_proveedores/control_proveedores.py` y lanzador `ejecutar_control_proveedores.bat`.
++- Lee los proveedores con **un único SELECT** (`BEJERMAN_SQL_CONSULTA`) por ODBC con conexión de solo lectura; el código rechaza cualquier sentencia que escriba. Se recomienda un usuario SQL con solo `db_datareader`.
++- Si la conexión está vacía o falla, usa el Excel más nuevo de `CARPETA_EXPORT_BEJERMAN` (acepta los encabezados de la planilla inicializadora).
++- Cruza con el archivo de condición tributaria de ARCA y los padrones RGS de AGIP y ARBA que estén en `CARPETA_PADRONES` (el más nuevo de cada uno).
++- Controles: CUIT vacío, inválido o repetido; no figura en ARCA; IVA, Ganancias o IIBB distintos de lo esperado.
++- Deja un Excel en `CARPETA_REPORTES_CONTROL_PROV` y guarda en `logs\control_proveedores\ultimo_control.json` las observaciones, para avisar **solo lo nuevo** del mes.
++- El aviso sigue el patrón de ADR-0009: `CONTROL_PROV_MODO` = desactivado (vista previa HTML), borrador o enviar por Outlook, a `CONTROL_PROV_DESTINATARIOS`. Queda en "enviar" (elegido por la usuaria el 2026-12-18).
++
++## Alternativas consideradas
++- Corregir los proveedores por SQL: descartado, saltea las validaciones y la auditoría de Bejerman y puede romper el soporte.
++- Solo SQL: descartado, no siempre hay acceso.
++- Consultar la constancia de ARCA por web service por cada CUIT: requiere certificado y es más lento; el padrón completo alcanza para el control mensual.
++
++## Consecuencias
++- Cada mes hay que dejar en `CARPETA_PADRONES` los padrones vigentes (ARCA, AGIP, ARBA).
++- `BEJERMAN_SQL_CONSULTA` se completa cuando se conozcan las tablas reales (consulta 1 de `consultas_solo_lectura_bejerman.sql`).
++- Si un RAR de AGIP no se puede abrir con `tar` o `7z`, hay que descomprimirlo a mano en la misma carpeta.
++- `pyodbc` solo hace falta si se usa SQL.
+diff --git a/Proyecto_facturas_v2/tests/test_control_proveedores.py b/Proyecto_facturas_v2/tests/test_control_proveedores.py
+new file mode 100644
+index 0000000..df215c5
+--- /dev/null
++++ b/Proyecto_facturas_v2/tests/test_control_proveedores.py
+@@ -0,0 +1,154 @@
++# -*- coding: utf-8 -*-
++"""Tests del control mensual de proveedores de Bejerman (control_proveedores/). ADR-0019."""
++import json
++import os
++import sys
++import tempfile
++import unittest
++import zipfile
++from unittest import mock
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import _entorno  # noqa: E402,F401 (debe ir antes de importar el proyecto)
++
++import config  # noqa: E402
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "control_proveedores")))
++import control_proveedores as cp  # noqa: E402
++
++
++def cuit_con_dv(base10):
++    pesos = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]
++    r = 11 - sum(int(base10[i]) * pesos[i] for i in range(10)) % 11
++    r = 0 if r == 11 else r
++    return base10 + str(r) if r < 10 else None
++
++
++def _cuits(prefijo, n):
++    out, i = [], 0
++    while len(out) < n:
++        c = cuit_con_dv(f"{prefijo}{10000000 + i:08d}")
++        if c:
++            out.append(c)
++        i += 1
++    return out
++
++
++RI, MONO, SIN_ARCA, DUP = _cuits("30", 1)[0], _cuits("20", 1)[0], _cuits("27", 1)[0], _cuits("33", 1)[0]
++
++
++def _linea_arca(cuit, gan, iva, mono, emp="S"):
++    return f"{cuit}{'DENOMINACION DE PRUEBA':<30}{gan}{iva}{mono:<2}N{emp}00\r\n"
++
++
++class TestControlProveedores(unittest.TestCase):
++
++    def setUp(self):
++        self.dir = tempfile.mkdtemp(prefix="ctrlprov_")
++        self.padrones = os.path.join(self.dir, "padrones")
++        self.export = os.path.join(self.dir, "export")
++        os.makedirs(self.padrones)
++        os.makedirs(self.export)
++        with zipfile.ZipFile(os.path.join(self.padrones, "apellidoNombreDenominacion.zip"), "w") as z:
++            z.writestr("utlfile/padr/apellidoNombreDenominacion.tmp",
++                       _linea_arca(RI, "AC", "AC", "NI") + _linea_arca(MONO, "NI", "NI", "A ") + _linea_arca(DUP, "AC", "AC", "NI"))
++        with open(os.path.join(self.padrones, "ARDJU008122026.txt"), "w", encoding="latin-1") as f:
++            f.write(f"01122026;01122026;31122026;{RI};C;N;S;1,00;0,50;01;01;EMPRESA\n")
++        with zipfile.ZipFile(os.path.join(self.padrones, "PadronRGS122026.zip"), "w") as z:
++            z.writestr("PadronRGSPer122026.TXT", f"P;01122026;01122026;31122026;{RI};C;N;S;2,00;01\n")
++            z.writestr("PadronRGSRet122026.TXT", f"R;01122026;01122026;31122026;{RI};C;N;S;1,50;01\n")
++        self.patch = mock.patch.multiple(config, CARPETA_PADRONES=self.padrones, CARPETA_EXPORT_BEJERMAN=self.export,
++                                         CARPETA_REPORTES_CONTROL_PROV=os.path.join(self.dir, "reportes"),
++                                         LOGS_DIR=os.path.join(self.dir, "logs"), BEJERMAN_SQL_CONEXION="",
++                                         BEJERMAN_SQL_CONSULTA="", CONTROL_PROV_MODO="desactivado",
++                                         CONTROL_PROV_DESTINATARIOS=["compras@example.com"])
++        self.patch.start()
++
++    def tearDown(self):
++        self.patch.stop()
++
++    def test_cuit_valido(self):
++        self.assertTrue(cp.cuit_valido(RI))
++        self.assertFalse(cp.cuit_valido(RI[:-1] + str((int(RI[-1]) + 1) % 10)))
++        self.assertFalse(cp.cuit_valido("3071234567"))
++
++    def test_consulta_sql_solo_lectura(self):
++        self.assertTrue(cp.validar_consulta_solo_lectura("SELECT a FROM t WITH (NOLOCK);").startswith("SELECT"))
++        cp.validar_consulta_solo_lectura("WITH x AS (SELECT 1 a) SELECT a FROM x")
++        for mala in ("UPDATE t SET a=1", "SELECT 1; DELETE FROM t", "SELECT * INTO copia FROM t",
++                     "EXEC sp_who", "  delete from t", "SELECT 1 -- ok\n; DROP TABLE t"):
++            with self.assertRaises(ValueError, msg=mala):
++                cp.validar_consulta_solo_lectura(mala)
++
++    def test_padrones(self):
++        cuits = {RI, MONO, SIN_ARCA}
++        arca = cp.leer_padron_arca(os.path.join(self.padrones, "apellidoNombreDenominacion.zip"), cuits)
++        self.assertEqual(set(arca), {RI, MONO})
++        self.assertEqual(cp.esperado_arca(arca[RI]), (1, 1))
++        self.assertEqual(cp.esperado_arca(arca[MONO]), (6, 3))
++        agip = cp.leer_padron_agip(os.path.join(self.padrones, "ARDJU008122026.txt"), cuits)
++        arba = cp.leer_padron_arba(os.path.join(self.padrones, "PadronRGS122026.zip"), cuits)
++        self.assertEqual(agip[RI]["percepcion"], "1,00")
++        self.assertEqual(arba[RI], {"tipo": "C", "percepcion": "2,00", "retencion": "1,50"})
++        self.assertEqual(cp.esperado_iibb(agip.get(RI), arba.get(RI)), 2)
++
++    def test_controles(self):
++        provs = [
++            {"codigo": "P1", "razon_social": "BIEN CARGADO", "cuit": RI, "sit_iva": 1, "sit_ganancias": 1, "sit_iibb": 2},
++            {"codigo": "P2", "razon_social": "MONO COMO RI", "cuit": MONO, "sit_iva": 1, "sit_ganancias": 1, "sit_iibb": 3},
++            {"codigo": "P3", "razon_social": "NO ESTA", "cuit": SIN_ARCA, "sit_iva": 1, "sit_ganancias": 1, "sit_iibb": 1},
++            {"codigo": "P4", "razon_social": "DV MAL", "cuit": "30123456780", "sit_iva": 1},
++            {"codigo": "P5", "razon_social": "DUPLICADO A", "cuit": DUP, "sit_iva": 1, "sit_ganancias": 1, "sit_iibb": None},
++            {"codigo": "P6", "razon_social": "DUPLICADO B", "cuit": float(DUP), "sit_iva": 1, "sit_ganancias": 1, "sit_iibb": None},
++            {"codigo": "P7", "razon_social": "IIBB LOCAL", "cuit": RI, "sit_iva": "1", "sit_ganancias": "1", "sit_iibb": "1"},
++        ]
++        arca = cp.leer_padron_arca(os.path.join(self.padrones, "apellidoNombreDenominacion.zip"), {RI, MONO, SIN_ARCA, DUP})
++        agip = cp.leer_padron_agip(os.path.join(self.padrones, "ARDJU008122026.txt"), {RI})
++        obs = cp.controlar(provs, arca, agip, {})
++        por = {}
++        for o in obs:
++            por.setdefault(o["codigo"], set()).add(o["control"])
++        self.assertNotIn("P1", por)
++        self.assertEqual(por["P2"], {"Situación de IVA", "Situación de Ganancias"})
++        self.assertEqual(por["P3"], {"No figura en el padrón de ARCA", "IIBB: no figura en los padrones"})
++        self.assertEqual(por["P4"], {"CUIT inválido"})
++        self.assertNotIn("P5", por)
++        self.assertEqual(por["P6"], {"CUIT repetido"})
++        self.assertIn("Situación de IIBB", por["P7"])
++
++    def test_marca_solo_lo_nuevo(self):
++        estado = os.path.join(self.dir, "logs", "estado.json")
++        o1 = {"cuit": RI, "codigo": "P1", "control": "Situación de IVA", "cargado": "1"}
++        o2 = {"cuit": MONO, "codigo": "P2", "control": "Situación de IVA", "cargado": "1"}
++        cp.marcar_nuevas([dict(o1)], estado)
++        obs = cp.marcar_nuevas([dict(o1), dict(o2)], estado)
++        self.assertEqual([o["nueva"] for o in obs], ["No", "Sí"])
++        with open(estado, encoding="utf-8") as f:
++            self.assertEqual(len(json.load(f)["claves"]), 2)
++
++    def test_excel_de_respaldo_y_corrida_completa(self):
++        import pandas as pd
++        pd.DataFrame([
++            {"Codigo de Proveedor": "P1", "Razon Social": "BIEN", "CUIT": RI, "Situacion de IVA": 1, "Situacion de Ganancias": 1, "Sit IIBB": 2},
++            {"Codigo de Proveedor": "P2", "Razon Social": "MAL", "CUIT": MONO, "Situacion de IVA": 1, "Situacion de Ganancias": 1, "Sit IIBB": 3},
++        ]).to_excel(os.path.join(self.export, "proveedores.xlsx"), sheet_name="Proveedores", index=False)
++        # SQL configurado pero inaccesible: tiene que caer al Excel
++        with mock.patch.multiple(config, BEJERMAN_SQL_CONEXION="DRIVER=x", BEJERMAN_SQL_CONSULTA="SELECT 1"), \
++                mock.patch.object(cp, "leer_proveedores_sql", side_effect=RuntimeError("sin acceso")):
++            provs, origen = cp.leer_proveedores()
++        self.assertIn("Excel", origen)
++        self.assertEqual([p["codigo"] for p in provs], ["P1", "P2"])
++        self.assertEqual(cp.main([]), 0)
++        reportes = os.listdir(os.path.join(self.dir, "reportes"))
++        self.assertEqual(len([r for r in reportes if r.endswith(".xlsx")]), 1)
++        previas = [a for a in os.listdir(os.path.join(self.dir, "logs", "control_proveedores")) if a.startswith("aviso_")]
++        self.assertEqual(len(previas), 1)
++        with open(os.path.join(self.dir, "logs", "control_proveedores", previas[0]), encoding="utf-8") as f:
++            self.assertIn("MAL", f.read())
++
++    def test_sin_novedades_no_avisa(self):
++        self.assertEqual(cp.avisar([{"nueva": "No"}], {}, "x.xlsx"), "sin_novedades")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/Proyecto_facturas_v2/tests/test_legajos_pago.py b/Proyecto_facturas_v2/tests/test_legajos_pago.py
+new file mode 100644
+index 0000000..2edd9c2
+--- /dev/null
++++ b/Proyecto_facturas_v2/tests/test_legajos_pago.py
+@@ -0,0 +1,69 @@
++# -*- coding: utf-8 -*-
++"""Tests del índice de legajos de pago (tesoreria_pagos/indexar_legajos_pago.py)."""
++import os
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import _entorno  # noqa: E402,F401 (debe ir antes de importar el proyecto)
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tesoreria_pagos")))
++import indexar_legajos_pago as ilp  # noqa: E402
++
++TEXTO_LIQ = """66591
++Liquidación de Pago
++14/04/2026
++Fecha de Emisión
++Co. Cuenta:
++1234
++ERICNET SA
++CUIT 30-71234567-6
++FACT 01/04/2026 30/04/2026 A-0003-00001234 3,911,688.00
++Son Pesos tres millones
++Total
++$ 3,911,688.00
++Retenciones Ganancias: $ 78,233.76
++Retenciones I.V.A.: $ 0.00
++Retenciones Ing. Brutos: $ 82,063.08
++Retenciones Seg. Social: $ 0.00
++Total Neto: $ 3,751,391.16
++BANCO GALICIA
++"""
++
++
++class TestLegajosPago(unittest.TestCase):
++
++    def test_bug23_importes_en_los_dos_formatos(self):
++        self.assertEqual(ilp.importe_a_float("50,647.00"), 50647.0)
++        self.assertEqual(ilp.importe_a_float("50.647,00"), 50647.0)
++        self.assertEqual(ilp.importe_a_float("1,234,567.89"), 1234567.89)
++        self.assertEqual(ilp.importe_a_float("1.234.567,89"), 1234567.89)
++        self.assertEqual(ilp.importe_a_float("0,00"), 0.0)
++        self.assertEqual(ilp.importe_a_float("160.30"), 160.30)
++        self.assertEqual(ilp.importe_a_float("50,647"), 50647.0)
++        self.assertEqual(ilp.importe_a_float("1.425"), 1425.0)
++        self.assertIsNone(ilp.importe_a_float(""))
++        self.assertEqual(ilp.formatear_importe(160297.84), "160,297.84")
++
++    def test_bug23_retenciones_por_impuesto(self):
++        import pymupdf as fitz
++        ruta = os.path.join(tempfile.mkdtemp(prefix="liq_"), "66591 - ERICNET.pdf")
++        doc = fitz.open()
++        pagina = doc.new_page()
++        pagina.insert_text((40, 40), TEXTO_LIQ, fontsize=8)
++        doc.save(ruta)
++        doc.close()
++        datos = ilp.parsear_liquidacion_pdf(ruta)
++        self.assertEqual(datos["Nro Liquidación"], "66591")
++        self.assertEqual(datos["Retenciones detalle"]["Ganancias"], 78233.76)
++        self.assertEqual(datos["Retenciones detalle"]["IIBB"], 82063.08)
++        self.assertEqual(datos["Retenciones detalle"]["IVA"], 0.0)
++        self.assertEqual(datos["Retenciones"], "160,296.84")
++        # Bruto menos retenciones = neto
++        self.assertAlmostEqual(ilp.importe_a_float(datos["Total Bruto"]) - ilp.importe_a_float(datos["Retenciones"]),
++                               ilp.importe_a_float(datos["Total Neto"]), places=2)
++
++
++if __name__ == "__main__":
++    unittest.main()

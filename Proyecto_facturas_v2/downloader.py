@@ -9,7 +9,7 @@ except ImportError:  # versiones viejas
     import fitz
 
 from config import CARPETA_A, ESTADO_EMAILS
-from estado import agregar_remitentes, cargar_json, guardar_json
+from estado import agregar_remitentes, bloqueo, cargar_json, guardar_json
 
 CARPETA_OUTLOOK = "Compras"
 REMITENTES_IGNORADOS = ("gire",)
@@ -101,6 +101,15 @@ def _mover_a_entrada(origen, nombre_final):
 
 
 def descargar_facturas_outlook(fecha_inicio="", filtro_proveedor=""):
+    """Descarga los adjuntos nuevos. BUG-17: si ya hay otra descarga en curso, no hace nada."""
+    with bloqueo("descarga") as ok:
+        if not ok:
+            print("Se omite esta descarga: la anterior sigue en curso.")
+            return {}
+        return _descargar_facturas_outlook(fecha_inicio, filtro_proveedor)
+
+
+def _descargar_facturas_outlook(fecha_inicio="", filtro_proveedor=""):
     print(f"Conectando a Outlook (Carpeta: {CARPETA_OUTLOOK})...")
     try:
         import win32com.client
