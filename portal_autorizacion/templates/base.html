@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block titulo %}Portal AyF{% endblock %} · Autorización de facturas</title>
+<link rel="stylesheet" href="/static/estilo.css">
+</head>
+<body>
+<header class="barra">
+  <a class="marca" href="/">Portal AyF</a>
+  {% if u %}
+  <nav>
+    <a href="/">Pendientes</a>
+    <a href="/buscar">Ver todas mis facturas</a>
+    <a href="/reportes/precios">Evaluación de precios por proveedor</a>
+    {% if es_admin %}<a href="/admin/usuarios">Usuarios</a><a href="/admin/auditoria">Auditoría</a>{% endif %}
+  </nav>
+  <form method="post" action="/salir" class="salir">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <span class="quien">{{ u.nombre or u.email }}</span>
+    <a class="link" href="/cambiar-clave">Contraseña</a>
+    <button type="submit" class="link">Salir</button>
+  </form>
+  {% endif %}
+</header>
+{% if modo == "copia" %}<div class="demo">Prueba sobre la copia de la carpeta ({{ carpeta }}), con usuarios de prueba. Lo que hagas mueve los PDF dentro de esa copia, no en la carpeta real.</div>
+{% elif demo %}<div class="demo">Modo de prueba: copias de las facturas de la carpeta PRUEBA y de las ya procesadas, con usuarios de prueba. Las carpetas reales solo se leen, no se mueve nada.</div>{% endif %}
+<main>
+  {% if aviso %}<div class="aviso {{ aviso.tipo }}">{{ aviso.texto }}</div>{% endif %}
+  {% block contenido %}{% endblock %}
+</main>
+</body>
+</html>

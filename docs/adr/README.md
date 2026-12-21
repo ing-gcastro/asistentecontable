@@ -21,3 +21,4 @@ Formato: Contexto · Decisión · Alternativas · Consecuencias. Para agregar un
 | [0018](0018-clave-canonica-de-duplicados.md) | Clave canónica de duplicados y huella del PDF (BUG-10) | Aceptado |
 | [0019](0019-control-mensual-de-proveedores.md) | Control mensual del maestro de proveedores de Bejerman | Aceptado |
 | [0020](0020-excel-de-validacion-en-dos-hojas.md) | Excel de validación en dos hojas y destino único (MEJ-06) | Aceptado |
+| [0021](0021-portal-de-autorizacion.md) | Portal web de autorización de facturas (piloto): Google + Tailscale Funnel | Aceptado |

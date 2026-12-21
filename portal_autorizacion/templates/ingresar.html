@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block titulo %}Ingresar{% endblock %}
+{% block contenido %}
+<section class="tarjeta angosta">
+  <h1>Autorización de facturas</h1>
+  {% if error %}<div class="aviso error">{{ error }}</div>{% endif %}
+  <form method="post" action="/ingresar" class="form-ingreso">
+    <input type="hidden" name="csrf" value="{{ csrf_ingreso }}">
+    <label>Usuario o mail <input type="text" name="usuario_o_mail" value="{{ ingresado }}" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label>Contraseña <input type="password" name="clave" autocomplete="current-password" required></label>
+    <button type="submit" class="boton primario ancho">Ingresar</button>
+  </form>
+  <p class="sutil">¿No tenés contraseña o la olvidaste? Pedísela a Administración y Finanzas.</p>
+  {% if google %}
+  <a class="boton ancho" href="/ingresar/google">Ingresar con Google</a>
+  {% endif %}
+  {% if demo %}
+  <h2>Usuarios de prueba</h2>
+  <p class="sutil">Solo en modo de prueba: entrá directo con cada rol (o con su usuario y la contraseña <code>prueba2026</code>).</p>
+  {% for x in usuarios_demo %}
+  <form method="post" action="/ingresar/demo">
+    <input type="hidden" name="email" value="{{ x.email }}">
+    <button type="submit" class="boton ancho">{{ x.nombre or x.email }}{% if x.usuario %} <span class="sutil">({{ x.usuario }})</span>{% endif %}</button>
+  </form>
+  {% endfor %}
+  {% endif %}
+</section>
+{% endblock %}

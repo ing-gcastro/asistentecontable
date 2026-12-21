@@ -9,6 +9,8 @@ archivo en red por sector → reportes → aviso a los sectores**. 100% local, s
 | Instalar o actualizar dependencias | doble clic en **`INSTALAR.bat`** |
 | Operar (descarga, Paso 1, Paso 2, reportes, monitor) | doble clic en **`MENU.bat`** |
 | Comprobar que todo está bien | doble clic en **`VERIFICAR.bat`** |
+| Portal web de autorización de facturas (piloto) | doble clic en **`INICIAR_PORTAL.bat`** · ver [`portal_autorizacion/README.md`](portal_autorizacion/README.md) |
+| Probar el portal sobre una copia de la carpeta de autorización | doble clic en **`PROBAR_PORTAL_CON_COPIA.bat`** (copia en el Escritorio) |
 
 Paso a paso diario, tareas programadas, respaldos y problemas frecuentes: [`docs/RUNBOOK.md`](docs/RUNBOOK.md).
 
@@ -29,6 +31,7 @@ asistentecontable/
 │   ├── notificador_sectores.py mail por sector (desactivado hasta definir SDD §8)
 │   ├── downloader.py · auto_downloader.py · oc_manager.py · proveedores.py · estado.py
 │   └── tests/                 tests automáticos (sin red ni Outlook)
+├── portal_autorizacion/       ← portal web de autorización de facturas (piloto)
 ├── compras_oc/                ← índice de Órdenes de Compra TELCOM
 ├── tesoreria_pagos/           ← legajos de pago y vinculación de avisos
 ├── datos_maestros/            ← limpieza del maestro de proveedores (ad-hoc)

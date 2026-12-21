@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block titulo %}Auditoría{% endblock %}
+{% block contenido %}
+<section class="tarjeta">
+  <div class="titulo-seccion">
+    <h1>Auditoría</h1>
+    <form method="post" action="/admin/sincronizar"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="boton" type="submit">Revisar carpetas ahora</button></form>
+  </div>
+  <form method="get" class="filtros">
+    <input type="search" name="usuario_q" value="{{ usuario_q }}" placeholder="Usuario">
+    <input type="search" name="q" value="{{ q }}" placeholder="Archivo o motivo">
+    <button class="boton" type="submit">Filtrar</button>
+  </form>
+  <table><thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Factura</th><th class="ocultar-cel">Cambio</th><th>Motivo</th></tr></thead><tbody>
+  {% for h in filas %}
+  <tr><td class="sutil">{{ h.fecha }}</td><td>{{ h.usuario }}</td><td>{{ NOMBRE_ACCION.get(h.accion, h.accion) }}</td>
+    <td><a href="/factura/{{ h.factura_id }}">{{ h.archivo }}</a></td>
+    <td class="ocultar-cel sutil">{% if h.estado_anterior != h.estado_nuevo %}{{ h.estado_anterior or "—" }} → {{ h.estado_nuevo }}{% endif %}</td>
+    <td>{{ h.motivo }}{% if h.origen %}<div class="sutil">desde {{ h.origen }}</div>{% endif %}</td></tr>
+  {% endfor %}</tbody></table>
+</section>
+{% endblock %}

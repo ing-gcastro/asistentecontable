@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block titulo %}Evaluación de precios por proveedor{% endblock %}
+{% block contenido %}
+<section class="tarjeta">
+  <div class="titulo-seccion">
+    <h1>Evaluación de precios por proveedor</h1>
+    {% if clave %}<a class="boton" href="/reportes/precios.csv?proveedor={{ clave|urlencode }}">Descargar para Excel</a>{% endif %}
+  </div>
+  <form method="get" class="filtros">
+    <select name="proveedor" aria-label="Proveedor" onchange="this.form.submit()">
+      {% for c, n, cant in lista %}<option value="{{ c }}" {% if c == clave %}selected{% endif %}>{{ n }} ({{ cant }})</option>{% endfor %}
+    </select>
+    <noscript><button class="boton" type="submit">Ver</button></noscript>
+  </form>
+  <p class="sutil">Solo las facturas que ves en "Ver todas mis facturas". Elegí un proveedor; el número entre paréntesis es cuántas facturas tiene.</p>
+  {% if not lista %}<p class="vacio">Todavía no hay facturas con fecha e importe para comparar.</p>{% endif %}
+  {% if resumen %}
+  <div class="contadores">
+    <div><b>{% if items %}{{ "%+.1f"|format(items[0].variacion)|replace(".", ",") }} %{% else %}—{% endif %}</b>
+      <span>{% if items %}mayor cambio de precio unitario ({{ items|length }} ítem(s) comparables){% else %}sin ítems con precio para comparar{% endif %}</span></div>
+    <div><b>{{ resumen.promedio_mes|pesos }}</b><span>neto promedio por mes con facturas</span></div>
+    <div><b>{% if resumen.variacion is not none %}{{ "%+.1f"|format(resumen.variacion)|replace(".", ",") }} %{% else %}—{% endif %}</b>
+      <span>gasto del último mes vs el primero ({{ resumen.desde.strftime("%m/%Y") }} a {{ resumen.hasta.strftime("%m/%Y") }})</span></div>
+  </div>
+  {% endif %}
+</section>
+
+{% if conceptos %}
+<section class="tarjeta">
+  <h1>Por concepto</h1>
+  <p class="sutil">Cada concepto se compara consigo mismo: el alquiler con el alquiler anterior, el mantenimiento con el mantenimiento. El período del servicio sale del PDF ("Período facturado desde / hasta" de ARCA o el mes que mencione); el mes de recepción, del nombre del archivo.</p>
+  <table><thead><tr><th>Concepto</th><th class="num">Facturas</th><th class="num">Última</th><th class="num ocultar-cel">Anterior</th><th class="num">Variación</th></tr></thead><tbody>
+  {% for g in conceptos %}
+  <tr><td><details><summary>{{ g.concepto }}</summary>
+      <ul class="historial">{% for f in g.facturas %}<li><a href="/factura/{{ f.id_portal }}">{{ f.tipo }} {{ f.numero }}</a> · emitida {{ f.fecha.strftime("%d/%m/%Y") }}{% if f.periodo %} · servicio {{ f.periodo }}{% endif %}{% if f.mes_recepcion %} · llegó en {{ f.mes_recepcion|lower }}{% endif %}{% if otro_mes(f) %} <span class="etiqueta otro-mes">de otro mes</span>{% endif %} · {{ f.importe|pesos }}</li>{% endfor %}</ul></details></td>
+    <td class="num">{{ g.facturas|length }}</td>
+    <td class="num">{{ g.ultimo.importe|pesos }}<div class="sutil">{{ g.ultimo.periodo or g.ultimo.fecha.strftime("%m/%Y") }}</div></td>
+    <td class="num ocultar-cel">{% if g.anterior %}{{ g.anterior.importe|pesos }}<div class="sutil">{{ g.anterior.periodo or g.anterior.fecha.strftime("%m/%Y") }}</div>{% else %}—{% endif %}</td>
+    <td class="num">{% if g.variacion is not none %}<span class="{{ 'sube' if g.variacion > 0 else ('baja' if g.variacion < 0 else '') }}">{{ "%+.1f"|format(g.variacion)|replace(".", ",") }} %</span>{% else %}—{% endif %}</td></tr>
+  {% endfor %}</tbody></table>
+</section>
+{% endif %}
+
+{% if items %}
+<section class="tarjeta">
+  <h1>Precio unitario por ítem</h1>
+  <p class="sutil">Es la comparación de precios propiamente dicha: el mismo ítem en distintas facturas.</p>
+  <table><thead><tr><th>Ítem</th><th class="num ocultar-cel">Primer precio</th><th class="num">Último precio</th><th class="num">Variación</th></tr></thead><tbody>
+  {% for it in items %}
+  <tr><td><details><summary>{{ it.descripcion }}</summary>
+      <ul class="historial">{% for fecha, precio in it.puntos %}<li>{{ fecha.strftime("%d/%m/%Y") }} · {{ precio|pesos }}</li>{% endfor %}</ul></details></td>
+    <td class="num ocultar-cel">{{ it.primero[1]|pesos }}<div class="sutil">{{ it.primero[0].strftime("%d/%m/%Y") }}</div></td>
+    <td class="num">{{ it.ultimo[1]|pesos }}<div class="sutil">{{ it.ultimo[0].strftime("%d/%m/%Y") }}</div></td>
+    <td class="num"><span class="{{ 'sube' if it.variacion > 0 else ('baja' if it.variacion < 0 else '') }}">{{ "%+.1f"|format(it.variacion)|replace(".", ",") }} %</span></td></tr>
+  {% endfor %}</tbody></table>
+</section>
+{% endif %}
+
+{% if grafico %}
+<section class="tarjeta">
+  <div class="grafico-caja">{{ grafico|safe }}</div>
+  <p class="sutil">Suma del neto de las facturas de cada mes (el total si la factura no tiene neto), menos las notas de crédito. Sirve para ver el gasto con el proveedor; si factura cosas distintas cada mes, no es un precio.</p>
+</section>
+{% endif %}
+
+{% if filas %}
+<section class="tarjeta">
+  <h1>Facturas</h1>
+  <table><thead><tr><th>Emisión</th><th>Comprobante</th><th>Concepto</th><th class="ocultar-cel">Servicio</th><th class="ocultar-cel">Llegó en</th><th class="ocultar-cel">Sector</th><th class="num">Neto</th><th class="num ocultar-cel">Total</th></tr></thead><tbody>
+  {% for f in filas %}
+  <tr><td>{{ f.fecha.strftime("%d/%m/%Y") }}</td>
+    <td><a href="/factura/{{ f.id_portal }}">{{ f.tipo }} {{ f.numero }}</a></td>
+    <td>{{ f.concepto or "—" }}</td><td class="ocultar-cel">{{ f.periodo or "—" }}{% if otro_mes(f) %} <span class="etiqueta otro-mes">de otro mes</span>{% endif %}</td><td class="ocultar-cel">{{ f.mes_recepcion or "—" }}</td>
+    <td class="ocultar-cel">{{ f.sector }}</td><td class="num">{{ f.neto|pesos }}</td><td class="num ocultar-cel">{{ f.total|pesos }}</td></tr>
+  {% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% endblock %}

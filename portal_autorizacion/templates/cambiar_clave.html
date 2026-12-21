@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block titulo %}Cambiar contraseña{% endblock %}
+{% block contenido %}
+<section class="tarjeta angosta">
+  <h1>Cambiar contraseña</h1>
+  {% if obligatorio %}<p>Entraste con una contraseña temporal. Elegí una propia para seguir.</p>{% endif %}
+  <form method="post" action="/cambiar-clave" class="form-ingreso">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Contraseña actual <input type="password" name="actual" autocomplete="current-password" required></label>
+    <label>Contraseña nueva <input type="password" name="nueva" autocomplete="new-password" minlength="10" required></label>
+    <label>Repetila <input type="password" name="repetida" autocomplete="new-password" minlength="10" required></label>
+    <p class="sutil">Al menos 10 caracteres. Una frase corta que recuerdes sirve, por ejemplo tres palabras con un número.</p>
+    <button type="submit" class="boton primario ancho">Guardar</button>
+  </form>
+</section>
+{% endblock %}

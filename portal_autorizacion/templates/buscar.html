@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block titulo %}Todas mis facturas{% endblock %}
+{% block contenido %}
+<section class="tarjeta">
+  <h1>Todas mis facturas</h1>
+  <form method="get" class="filtros">
+    <input type="search" name="q" value="{{ q }}" placeholder="Proveedor, número, OC o concepto">
+    <select name="estado" aria-label="Estado"><option value="">Todos los estados</option>
+      {% for e in estados %}<option value="{{ e }}" {% if e == estado %}selected{% endif %}>{{ e|estado_txt }}</option>{% endfor %}</select>
+    <select name="sector" aria-label="Sector"><option value="">Todos los sectores</option>
+      {% for s in sectores %}<option {% if s == sector %}selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+    <label class="sutil">Desde <input type="date" name="desde" value="{{ desde }}"></label>
+    <label class="sutil">Hasta <input type="date" name="hasta" value="{{ hasta }}"></label>
+    <button class="boton" type="submit">Buscar</button>
+    <a class="boton" href="/buscar.csv?q={{ q|urlencode }}&estado={{ estado|urlencode }}&sector={{ sector|urlencode }}&desde={{ desde|urlencode }}&hasta={{ hasta|urlencode }}">Descargar para Excel</a>
+  </form>
+  <p class="sutil">{{ filas|length }} factura(s).</p>
+  <table><thead><tr><th>Proveedor</th><th class="ocultar-cel">Sector</th><th class="ocultar-cel">Emisión</th><th class="num">Total</th><th>Estado</th></tr></thead>
+  <tbody>{% for f in filas %}<tr>{% include "_fila.html" %}<td><span class="etiqueta estado-{{ f.estado|lower }}">{{ f.estado|estado_txt }}</span>{% if f.visa %} <span class="etiqueta">VISA</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endblock %}

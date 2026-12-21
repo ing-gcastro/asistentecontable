@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block titulo %}Usuarios{% endblock %}
+{% block contenido %}
+{% if clave_nueva %}
+<div class="aviso ok"><strong>Contraseña temporal de {{ clave_nueva.usuario }}: <code class="clave">{{ clave_nueva.clave }}</code></strong><br>
+Pasásela por un medio privado. Se muestra solo esta vez; al entrar va a tener que elegir una propia.</div>
+{% endif %}
+{% if sin_autorizante %}
+<div class="aviso error">Sectores sin autorizante activo: {{ sin_autorizante|join(", ") }}. Sus facturas no tienen quién las autorice.</div>
+{% endif %}
+<section class="tarjeta">
+  <h1>{% if editar %}Editar {{ editar.email }}{% else %}Agregar usuario{% endif %}</h1>
+  <form method="post" action="/admin/usuarios" class="form-usuario">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Mail <input type="email" name="email" required value="{{ editar.email if editar else '' }}" {% if editar %}readonly{% endif %}></label>
+    <label>Nombre <input type="text" name="nombre" value="{{ editar.nombre if editar else '' }}"></label>
+    <label>Usuario para ingresar <input type="text" name="usuario" autocomplete="off" pattern="[a-z0-9._\-]{3,40}" value="{{ editar.usuario or '' if editar else '' }}" placeholder="por ejemplo gerencia.rrhh"></label>
+    <label>Rol general
+      <select name="rol_global">
+        <option value="" {% if editar and editar.rol_global == '' %}selected{% endif %}>Por sector</option>
+        <option value="COMPRAS" {% if editar and editar.rol_global == 'COMPRAS' %}selected{% endif %}>AyF / Compras (ve todo, reasigna y autoriza marcado)</option>
+        <option value="ADMIN" {% if editar and editar.rol_global == 'ADMIN' %}selected{% endif %}>Administrador</option>
+      </select></label>
+    <label><input type="checkbox" name="activo" value="1" {% if not editar or editar.activo %}checked{% endif %}> Activo</label>
+    <label><input type="checkbox" name="todos" value="1" {% if editar and editar.permisos.get('*') %}checked{% endif %}> Autoriza todos los sectores (Presidencia)</label>
+    <p class="sutil">Cada autorizante también puede autorizar las de {{ compartidos|join(", ") }}.</p>
+    <table class="permisos"><thead><tr><th>Sector</th><th>Sin acceso</th><th>Consulta</th><th>Autorizante</th></tr></thead><tbody>
+    {% for s in sectores %}{% set p = editar.permisos.get(s, '') if editar else '' %}
+      <tr><td>{{ s }}</td>
+        <td><input type="radio" name="perm_{{ s }}" value="" {% if p == '' %}checked{% endif %} aria-label="Sin acceso a {{ s }}"></td>
+        <td><input type="radio" name="perm_{{ s }}" value="CONSULTA" {% if p == 'CONSULTA' %}checked{% endif %} aria-label="Consulta en {{ s }}"></td>
+        <td><input type="radio" name="perm_{{ s }}" value="AUTORIZANTE" {% if p == 'AUTORIZANTE' %}checked{% endif %} aria-label="Autorizante de {{ s }}"></td></tr>
+    {% endfor %}</tbody></table>
+    <div class="acciones"><button class="boton primario" type="submit">Guardar</button>{% if editar %}<a class="boton" href="/admin/usuarios">Cancelar</a>{% endif %}</div>
+  </form>
+</section>
+<section class="tarjeta">
+  <h1>Cargar varios desde una planilla</h1>
+  <p class="sutil">Bajá la plantilla, completá el mail y el usuario de cada uno y subila. Después dale la contraseña desde la lista. Rol: ADMIN, AYF, AUTORIZANTE o CONSULTA. Sectores separados por | (TODOS para Presidencia).</p>
+  <form method="post" action="/admin/usuarios/importar" enctype="multipart/form-data" class="filtros">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <a class="boton" href="/admin/usuarios/plantilla.csv">Bajar plantilla</a>
+    <input type="file" name="archivo" accept=".csv,text/csv" required>
+    <button class="boton primario" type="submit">Subir</button>
+  </form>
+</section>
+<section class="tarjeta">
+  <h1>Usuarios</h1>
+  <table><thead><tr><th>Usuario</th><th>Rol</th><th>Sectores</th><th></th></tr></thead><tbody>
+  {% for x in usuarios %}
+  <tr class="{% if not x.activo %}inactivo{% endif %}">
+    <td><strong>{{ x.nombre or "—" }}</strong><div class="sutil">{% if x.usuario %}usuario {{ x.usuario }} · {% endif %}{{ x.email }}{% if not x.activo %} · inactivo{% endif %}{% if not x.clave %} · sin contraseña{% elif x.debe_cambiar %} · contraseña temporal{% endif %}</div></td>
+    <td>{{ {"ADMIN": "Administrador", "COMPRAS": "AyF / Compras"}.get(x.rol_global, "Por sector") }}</td>
+    <td>{% for s, r in x.permisos|dictsort %}<span class="etiqueta {% if r == 'AUTORIZANTE' %}estado-autorizada{% endif %}">{{ "Todos los sectores" if s == "*" else s }} · {{ "autoriza" if r == "AUTORIZANTE" else "consulta" }}</span> {% endfor %}</td>
+    <td><a href="/admin/usuarios?editar={{ x.email|urlencode }}">Editar</a>
+      <form method="post" action="/admin/usuarios/clave" class="en-linea"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="email" value="{{ x.email }}">
+      <button class="enlace" type="submit">{{ "Nueva contraseña" if x.clave else "Dar contraseña" }}</button></form></td>
+  </tr>
+  {% endfor %}</tbody></table>
+</section>
+{% endblock %}

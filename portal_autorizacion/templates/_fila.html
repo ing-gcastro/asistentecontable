@@ -1,0 +1,4 @@
+<td><a href="/factura/{{ f.id }}"><strong>{{ f.razon_social }}</strong></a><div class="sutil">{{ f.tipo }} {{ f.numero }}{% if f.oc %} · OC {{ f.oc }}{% endif %}{% if f.periodo_servicio %} · servicio {{ f.periodo_servicio }}{% endif %}{% if otro_mes(f) %} <span class="etiqueta otro-mes" title="Llegó en {{ f.mes_recepcion|lower }}">de otro mes</span>{% endif %}</div>{% if f.concepto %}<div class="concepto">{{ f.concepto }}</div>{% endif %}</td>
+<td class="ocultar-cel">{{ f.sector }}</td>
+<td class="ocultar-cel">{{ f.fecha_emision|fecha }}</td>
+<td class="num">{{ f.total|pesos }}</td>

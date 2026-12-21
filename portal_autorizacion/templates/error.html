@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block titulo %}Sin acceso{% endblock %}
+{% block contenido %}
+<section class="tarjeta angosta">
+  <h1>No se pudo continuar</h1>
+  <p>{{ mensaje }}</p>
+  <a class="boton" href="/">Volver</a>
+</section>
+{% endblock %}

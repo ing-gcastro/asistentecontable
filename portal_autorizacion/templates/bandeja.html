@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block titulo %}Pendientes{% endblock %}
+{% block contenido %}
+{% macro seccion_revision() %}
+{% if observadas %}
+<section class="tarjeta">
+  <h1>En revisión</h1>
+  <p class="sutil">{% if es_compras %}Esperan tu devolución: abrí la factura, contá qué se resolvió y vuelve a pendiente del sector.{% else %}Esperan la devolución de Compras.{% endif %}</p>
+  <table><thead><tr><th>Proveedor</th><th class="ocultar-cel">Sector</th><th>Motivo</th><th class="num">Espera</th>{% if es_compras %}<th></th>{% endif %}</tr></thead>
+  <tbody>{% for f in observadas %}<tr>
+    <td><a href="/factura/{{ f.id }}"><strong>{{ f.razon_social }}</strong></a><div class="sutil">{{ f.tipo }} {{ f.numero }} · {{ f.total|pesos }}</div></td>
+    <td class="ocultar-cel">{{ f.sector }}</td><td>{{ f.motivo or "—" }}</td><td class="num">{{ f.dias }} días</td>
+    {% if es_compras %}<td><a class="boton" href="/factura/{{ f.id }}#devolucion">Dar devolución</a></td>{% endif %}</tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% endmacro %}
+
+{% macro seccion_rechazadas() %}
+{% if rechazadas %}
+<section class="tarjeta">
+  <h1>Rechazadas</h1>
+  <p class="sutil">Volvieron a Compras: reasignalas a otro sector o anulalas (por ejemplo si el proveedor emite una nota de crédito).</p>
+  <table><thead><tr><th>Proveedor</th><th class="ocultar-cel">Sector</th><th>Motivo</th><th class="num">Espera</th></tr></thead>
+  <tbody>{% for f in rechazadas %}<tr>
+    <td><a href="/factura/{{ f.id }}"><strong>{{ f.razon_social }}</strong></a><div class="sutil">{{ f.tipo }} {{ f.numero }} · {{ f.total|pesos }}</div></td>
+    <td class="ocultar-cel">{{ f.sector }}</td><td>{{ f.motivo or "—" }}</td><td class="num">{{ f.dias }} días</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% endmacro %}
+
+<div class="contadores">
+  <div><b>{{ total_pendientes }}</b><span>{% if sectores_aut %}para autorizar{% else %}pendientes{% endif %}</span></div>
+  <div><b>{{ observadas|length }}</b><span>en revisión</span></div>
+  {% if es_compras %}<div><b>{{ rechazadas|length }}</b><span>rechazadas</span></div>{% endif %}
+  <div><b>{{ autorizadas_mes }}</b><span>autorizadas este mes</span></div>
+</div>
+
+{% if es_compras %}{{ seccion_revision() }}{{ seccion_rechazadas() }}{% endif %}
+
+{% if sectores_aut %}
+<section class="tarjeta">
+  <div class="titulo-seccion">
+    <h1>Para autorizar</h1>
+    <form method="get" class="filtros">
+      <select name="sector" aria-label="Sector">
+        <option value="">Todos mis sectores</option>
+        {% for s in sectores_aut %}<option {% if s == sector %}selected{% endif %}>{{ s }}</option>{% endfor %}
+      </select>
+      <input type="search" name="q" value="{{ q }}" placeholder="Proveedor, número u OC">
+      <button class="boton" type="submit">Filtrar</button>
+    </form>
+  </div>
+  {% if pendientes %}
+  <form method="post" action="/bandeja/autorizar">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <table>
+      <thead><tr><th><input type="checkbox" id="todas" aria-label="Marcar todas"></th><th>Proveedor</th><th class="ocultar-cel">Sector</th><th class="ocultar-cel">Emisión</th><th class="num">Total</th><th class="num">Espera</th></tr></thead>
+      <tbody>
+      {% for f in pendientes %}
+      <tr class="{% if f.alerta %}demorada{% endif %}">
+        <td><input type="checkbox" name="ids" value="{{ f.id }}" aria-label="Marcar"></td>
+        {% include "_fila.html" %}
+        <td class="num">{{ f.dias }} días{% if f.alerta %} <span class="etiqueta alerta">demorada</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="acciones"><button class="boton primario" type="submit">Autorizar las marcadas</button>
+    <span class="sutil">Para rechazar u observar, abrí la factura.</span></div>
+  </form>
+  {% else %}
+  <p class="vacio">No tenés facturas pendientes.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if consulta %}
+<section class="tarjeta">
+  <h1>{% if es_compras %}Pendientes de todos los sectores{% else %}Pendientes de tus sectores{% endif %}</h1>
+  <p class="sutil">{% if es_compras %}Podés reasignarlas de sector o autorizarlas como AyF desde la ficha.{% else %}Tenés permiso de consulta: podés verlas y comentarlas.{% endif %}</p>
+  <table><thead><tr><th>Proveedor</th><th class="ocultar-cel">Sector</th><th class="ocultar-cel">Emisión</th><th class="num">Total</th><th class="num">Espera</th></tr></thead>
+  <tbody>{% for f in consulta %}<tr class="{% if f.alerta %}demorada{% endif %}">{% include "_fila.html" %}<td class="num">{{ f.dias }} días</td></tr>{% endfor %}</tbody></table>
+</section>
+{% elif not sectores_aut and not es_compras %}
+<section class="tarjeta"><p class="vacio">Todavía no tenés sectores asignados. Pedíselos a AyF.</p></section>
+{% endif %}
+
+{% if not es_compras %}{{ seccion_revision() }}{% endif %}
+<script>
+document.getElementById('todas')?.addEventListener('change', e => {
+  document.querySelectorAll('input[name=ids]').forEach(c => c.checked = e.target.checked);
+});
+</script>
+{% endblock %}

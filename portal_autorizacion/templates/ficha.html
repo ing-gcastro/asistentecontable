@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block titulo %}{{ f.razon_social }}{% endblock %}
+{% block contenido %}
+<div class="ficha">
+  <section class="visor">
+    {% if f.presente %}
+    <iframe src="/factura/{{ f.id }}/pdf" title="PDF de la factura"></iframe>
+    <a class="boton ancho" href="/factura/{{ f.id }}/pdf" target="_blank" rel="noopener">Abrir el PDF</a>
+    {% else %}
+    <p class="error">El PDF ya no está en la carpeta de autorización.</p>
+    {% endif %}
+  </section>
+  <section class="datos">
+    <div class="tarjeta">
+      <span class="etiqueta estado-{{ f.estado|lower }}">{{ f.estado|estado_txt }}</span>
+      <h1>{{ f.razon_social }}</h1>
+      {% if motivo_estado %}<div class="motivo"><strong>{{ "Por qué está en revisión" if f.estado == "OBSERVADA" else "Por qué se rechazó" if f.estado == "RECHAZADA" else "Último motivo" }}:</strong> {{ motivo_estado.motivo }}<div class="sutil">{{ motivo_estado.nombre }} · {{ motivo_estado.fecha|fecha }}</div></div>{% endif %}
+      <dl>
+        <dt>Comprobante</dt><dd>{{ f.tipo }} {{ f.numero }}</dd>
+        <dt>Concepto</dt><dd>{{ f.concepto or "Sin detalle leído" }}</dd>
+        <dt>Período del servicio</dt><dd>{{ f.periodo_servicio or "No lo dice el PDF" }}{% if otro_mes(f) %} <span class="etiqueta otro-mes">de otro mes</span>{% endif %}</dd>
+        <dt>Mes de recepción</dt><dd>{{ f.mes_recepcion or "—" }}</dd>
+        <dt>CUIT</dt><dd>{{ f.cuit or "—" }}</dd>
+        <dt>Empresa</dt><dd>{{ f.empresa }}</dd>
+        <dt>Sector</dt><dd>{{ f.sector }}</dd>
+        <dt>OC</dt><dd>{{ f.oc or "—" }}</dd>
+        <dt>Emisión</dt><dd>{{ f.fecha_emision|fecha }}</dd>
+        <dt>Neto</dt><dd>{{ f.neto|pesos }}</dd>
+        <dt>IVA</dt><dd>{{ f.iva|pesos }}</dd>
+        <dt>Total</dt><dd><strong>{{ f.total|pesos }}</strong></dd>
+        <dt>En el portal desde</dt><dd>{{ f.alta|fecha }} ({{ dias }} días hábiles)</dd>
+      </dl>
+    </div>
+
+    {% if autoriza %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion" id="form-accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="seguir" value="1">
+      <label for="motivo">Motivo o comentario (obligatorio para mandar a revisión o rechazar)</label>
+      <textarea name="motivo" id="motivo" rows="3" maxlength="1000"></textarea>
+      <div class="acciones">
+        <button class="boton primario" name="accion" value="AUTORIZAR">Autorizar</button>
+        <button class="boton" name="accion" value="OBSERVAR" data-motivo="1">Mandar a revisión</button>
+        <button class="boton peligro" name="accion" value="RECHAZAR" data-motivo="1">Rechazar</button>
+      </div>
+    </form>
+    {% elif autoriza_ayf %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="motivo-ayf">Autorizar desde AyF</label>
+      <p class="sutil">Queda registrado que la autorizó AyF y no el sector. Conviene anotar quién pidió avanzar.</p>
+      <input type="text" name="motivo" id="motivo-ayf" maxlength="500" placeholder="Ej.: lo pidió la gerencia por mail el 18/12">
+      <div class="acciones"><button class="boton primario" name="accion" value="AUTORIZAR">Autorizar como AyF</button></div>
+    </form>
+    {% endif %}
+
+    {% if es_compras and f.estado == "OBSERVADA" %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion" id="devolucion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="resp">Devolución de Compras</label>
+      <p class="sutil">Contá qué se resolvió. La factura vuelve a pendiente del sector {{ f.sector }} para que la autoricen.</p>
+      <textarea name="motivo" id="resp" rows="3" required maxlength="1000"></textarea>
+      <div class="acciones"><button class="boton primario" name="accion" value="RESPONDER">Enviar devolución</button></div>
+    </form>
+    {% endif %}
+
+    {% if puede_revisar %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="rev">Pasar a revisión</label>
+      <p class="sutil">Ya estaba autorizada. El PDF vuelve a la carpeta A REVISION de {{ f.sector }} y Compras tiene que dar la devolución.</p>
+      <textarea name="motivo" id="rev" rows="2" required maxlength="1000" placeholder="Qué hay que revisar"></textarea>
+      <div class="acciones"><button class="boton" name="accion" value="REVISAR">Pasar a revisión</button></div>
+    </form>
+    {% endif %}
+
+    {% if es_compras and f.estado == "RECHAZADA" %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="anu">Motivo de la anulación (por ejemplo, el proveedor emite NC)</label>
+      <textarea name="motivo" id="anu" rows="2" required maxlength="1000"></textarea>
+      <div class="acciones"><button class="boton peligro" name="accion" value="ANULAR">Anular</button></div>
+    </form>
+    {% endif %}
+
+    {% if es_compras and f.estado in ("PENDIENTE", "OBSERVADA", "RECHAZADA") %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="sec">Cambiar de sector</label>
+      <select name="sector_nuevo" id="sec">
+        {% for s in sectores if s != f.sector %}<option>{{ s }}</option>{% endfor %}
+      </select>
+      <label for="mot-sec">Motivo</label>
+      <input type="text" name="motivo" id="mot-sec" required maxlength="500">
+      <div class="acciones"><button class="boton" name="accion" value="REASIGNAR">Reasignar</button></div>
+    </form>
+    {% endif %}
+
+    {% if puede_deshacer %}
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="des">¿Te equivocaste? Podés volverla a pendiente.</label>
+      <input type="text" name="motivo" id="des" maxlength="500" placeholder="Motivo (obligatorio si la acción no fue tuya)">
+      <div class="acciones"><button class="boton" name="accion" value="DESHACER">Deshacer</button></div>
+    </form>
+    {% endif %}
+
+    <form class="tarjeta" method="post" action="/factura/{{ f.id }}/accion">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="com">Comentario</label>
+      <textarea name="motivo" id="com" rows="2" required maxlength="1000"></textarea>
+      <div class="acciones"><button class="boton" name="accion" value="COMENTARIO">Comentar</button></div>
+    </form>
+
+    <div class="tarjeta">
+      <h2>Historial</h2>
+      <ul class="historial">
+      {% for h in historial %}
+        <li><b>{{ NOMBRE_ACCION.get(h.accion, h.accion) }}</b> · {{ h.usuario }} · <span class="sutil">{{ h.fecha }}</span>
+        {% if h.estado_anterior != h.estado_nuevo %}<div class="sutil">{{ (h.estado_anterior or "—")|estado_txt }} → {{ h.estado_nuevo|estado_txt }}</div>{% endif %}
+        {% if h.motivo %}<div>{{ h.motivo }}</div>{% endif %}</li>
+      {% endfor %}
+      </ul>
+    </div>
+    <div class="navegacion">
+      <a class="boton" href="/">Volver a la bandeja</a>
+      {% if siguiente %}<a class="boton" href="/factura/{{ siguiente }}">Siguiente pendiente</a>{% endif %}
+    </div>
+  </section>
+</div>
+<script>
+document.querySelectorAll('#form-accion button[data-motivo]').forEach(b => b.addEventListener('click', e => {
+  const m = document.getElementById('motivo');
+  if (!m.value.trim()) { e.preventDefault(); m.focus(); m.setAttribute('placeholder', 'Escribí el motivo'); }
+}));
+</script>
+{% endblock %}
